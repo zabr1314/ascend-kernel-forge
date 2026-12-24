@@ -1,0 +1,45 @@
+{
+  "warhead_id": "swiglu_downproj_fp16",
+  "operator_formula": "y = (SiLU(gate) * up) @ W_down^T, gate_up: [M, 2K], W_down: [N, K]",
+  "target_arch": "dav-c220",
+  "verified_soc": "Ascend910B4 (CANN 9.2.1, PyTorch 2.9.0 / torch_npu 2.9.0)",
+  "evolution_generations": [
+    {
+      "gen": 0,
+      "label": "Gen0_kb_guided_first_shot",
+      "log": "results/910b4_swiglu_downproj_gen0.log",
+      "description": "First-shot synthesis constrained by dav_c220_910b4.json + akf suggest-tiles (4-stage 416KB L1B at M<=64, 2D MxK Ping-Pong AIV SwiGLU CHUNK=2048). Compiled & passed 13/13 correctness + 50x mutated replays on first attempt (max_abs=2.44e-4).",
+      "l2_hot_wins_vs_out": "17/18 (geomean 1.198x)",
+      "l2_hot_wins_vs_nz": "16/18 (geomean 1.159x)",
+      "l2_cold_wins_vs_out": "13/18 (geomean 1.038x)",
+      "l2_cold_wins_vs_nz": "9/18 (geomean 1.011x)",
+      "pdl_wins_vs_mix": "36/36",
+      "diagnosis": "All 5 L2-cold misses were at K=8192 where BK_L1=256 (512B bursts across 16KB W row stride) hurt HBM burst efficiency by 7-9 us."
+    },
+    {
+      "gen": 1,
+      "label": "Gen1_wide_k_bk512_burst",
+      "log": "results/910b4_swiglu_downproj_gen1.log",
+      "description": "Mutated K>=5120 to BK_L1=512 (1024B HBM bursts, 2x416KB L1B): M<=32 kept double-buffered L1A (448-480KB <= 512KB), while M=64/128 tested single-buffered L1A_STAGES=1 / HALF_K_L1A to stay <= 480KB.",
+      "l2_hot_wins_vs_out": "15/18 (geomean 1.165x)",
+      "l2_hot_wins_vs_nz": "15/18 (geomean 1.141x)",
+      "l2_cold_wins_vs_out": "16/18 (geomean 1.046x)",
+      "l2_cold_wins_vs_nz": "11/18 (geomean 1.023x)",
+      "pdl_wins_vs_mix": "36/36",
+      "diagnosis": "M<=32 K=8192 OurAIC dropped 6.9-8.9 us (L2-hot surged to +29.7%, L2-cold flipped to wins vs Out & NZ), but single-buffered L1A at M>=64 caused 5-11 us MTE1 stalls. Added WIDE_K_HBM_BURST_AND_L1A_DOUBLE_BUFFER rule to hardware_kb."
+    },
+    {
+      "gen": 2,
+      "label": "Gen2_pareto_crossover",
+      "log": "results/910b4_swiglu_downproj_gen2.log",
+      "description": "Pareto crossover combining Gen 1's double-buffered BK_L1=512 for M<=32 (K>=5120) with Gen 0's double-buffered L1A + 4-stage/3-stage BK_L1=256 for M>=64.",
+      "l2_hot_wins_vs_out": "18/18 (geomean 1.255x, peak 1.44x / +30.8%)",
+      "l2_hot_wins_vs_nz": "18/18 (geomean 1.231x, peak 1.37x / +26.9%)",
+      "l2_cold_wins_vs_out": "16/18 (geomean 1.057x, peak 1.13x / +11.7%)",
+      "l2_cold_wins_vs_nz": "13/18 (geomean 1.034x, peak 1.14x / +12.4%)",
+      "standalone_swiglu_vs_npu_swiglu": "10/10 (+12.9% to +34.0% / 1.51x)",
+      "pdl_wins_vs_mix": "36/36",
+      "diagnosis": "Pareto optimum on dav-c220 512KB L1; only remaining L2-cold deficits are (64/128, 4096, 8192) where 512KB L1 cannot hold both double-buffered L1A and 2-stage BK_L1=512 L1B (directly motivating arch35 / Ascend 950's 1MB L1)."
+    }
+  ]
+}

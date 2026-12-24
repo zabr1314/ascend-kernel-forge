@@ -1,0 +1,51 @@
+{
+  "warhead_id": "rmsnorm_linear_fp16",
+  "operator_formula": "y = RMSNorm(x, gamma, eps) @ W^T",
+  "reference_repo": "https://github.com/zabr1314/ascend-pdl-rmsnorm-linear",
+  "target_arch": "dav-c220",
+  "verified_soc": "Ascend910B4 (CANN 9.2.1)",
+  "evolution_generations": [
+    {
+      "gen": 1,
+      "label": "V1_naive_mix_pipelined",
+      "failure_or_metric": "FAIL: error 507015 (L0A read/write conflict) + dynamic EVENT_ID",
+      "diagnostic_code": "L0_BANK_CONFLICT_507015",
+      "mutation_applied": "Space L0A/L0B ping-pong slots by 32KB physical banks + static unroll-by-2 (EVENT_ID3/4) + Cube <10 PIPE_M erratum guard."
+    },
+    {
+      "gen": 2,
+      "label": "V2_l1_oversized_bk",
+      "failure_or_metric": "FAIL: MTE instruction to write on-chip buffer is out of bounds",
+      "diagnostic_code": "L1_SRAM_OVERFLOW",
+      "mutation_applied": "Enforce 910B4 512KB L1 static_assert (not 1MB)."
+    },
+    {
+      "gen": 3,
+      "label": "V3_cross_stream_nan_and_slow_rsqrt",
+      "failure_or_metric": "FAIL: err=nan on custom stream + Rsqrt slowed AIV 5.04 -> 11.16 us",
+      "diagnostic_code": "CROSS_STREAM_NAN_OR_UNSYNCED_INIT",
+      "mutation_applied": "Sync default stream after init + revert AIV to Sqrt + scalar 1/x."
+    },
+    {
+      "gen": 4,
+      "label": "V4_zero_epoch_pdl_dcci_storm",
+      "failure_or_metric": "PASS correctness, but M=64 AIV slowed 7.8 -> 21.6 us under PDL; SyncAll<true> hung in AIV_ONLY",
+      "diagnostic_code": "L2_COHERENCE_STORM",
+      "mutation_applied": "Zero-dcci 1-shot MTE2/MTE3 AIV barrier + 64-iter AIC scalar backoff (~0.15 us) + 20-core fractal N-split (16*208+4*192)."
+    },
+    {
+      "gen": 5,
+      "label": "V5_full_pdl_sweep",
+      "failure_or_metric": "18/18 L2-Cold wins vs aclnnPair (up to 1.10x), but MIX still used GM flags and N<320/K>4096 edge cases unguarded",
+      "diagnostic_code": "STALE_PDL_FLAGS",
+      "mutation_applied": "Give MIX native HW SyncAll<true>+CrossCoreSetFlag<0x2>, add true AIV40||AIC20 micro-probe, guard N<320 & K>4096, add aclnnOut & FRACTAL_NZ aclnnNZ baselines."
+    },
+    {
+      "gen": 6,
+      "label": "V6_airtight_native_mix_and_nz",
+      "failure_or_metric": "PASS ALL ANTI-CHEAT GATES: 18/18 L2-Cold wins vs aclnnOut (+3.7%..+8.9%) AND FRACTAL_NZ aclnnNZ (+1.9%..+8.6%); 39/39 wins vs native-FFTS+ MIX (+2.38..+5.37 us); 15/15 shapes + 50x mutated replays PASS.",
+      "diagnostic_code": "NONE",
+      "mutation_applied": "Archived as verified Pareto optimum."
+    }
+  ]
+}

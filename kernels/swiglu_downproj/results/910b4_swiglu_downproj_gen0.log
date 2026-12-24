@@ -1,0 +1,303 @@
+/opt/venv/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.2.1 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/venv/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.2.1/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/venv/lib/python3.11/site-packages/torch_npu/utils/_path_manager.py:66: UserWarning: Permission mismatch: The owner of /opt/venv/lib/python3.11/site-packages/torch_npu/lib/libop_plugin_atb.so does not match.
+  warnings.warn(f"Permission mismatch: The owner of {path} does not match.")
+/opt/venv/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.2.1 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/venv/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.2.1/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+Environment: torch=2.9.0+cpu, torch_npu=2.9.0, device=Ascend910B4
+=== 1. Building libswiglu_downproj_kernels.so for Ascend910B4 ===
+-- The C compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done
+-- Generating done
+-- Build files have been written to: /opt/atomgit/swiglu_downproj/build_swiglu/build
+[  2%] Creating directories for 'swiglu_downproj_kernels_precompile'
+[  4%] No download step for 'swiglu_downproj_kernels_precompile'
+[  7%] No update step for 'swiglu_downproj_kernels_precompile'
+[  9%] No patch step for 'swiglu_downproj_kernels_precompile'
+[ 11%] Performing configure step for 'swiglu_downproj_kernels_precompile'
+-- The C compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done
+-- Generating done
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    DYNAMIC_MODE
+    INCLUDE_DIR
+
+
+-- Build files have been written to: /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_precompile-prefix/src/swiglu_downproj_kernels_precompile-build
+[ 14%] Performing build step for 'swiglu_downproj_kernels_precompile'
+[100%] Building CXX object CMakeFiles/precompile_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aic_downproj.cpp.o
+[100%] Building CXX object CMakeFiles/precompile_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/mix_swiglu_downproj.cpp.o
+[100%] Building CXX object CMakeFiles/precompile_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aiv_swiglu.cpp.o
+[100%] Built target precompile_obj
+[100%] Built target check_src_template
+[ 16%] No install step for 'swiglu_downproj_kernels_precompile'
+[ 19%] Completed 'swiglu_downproj_kernels_precompile'
+[ 19%] Built target swiglu_downproj_kernels_precompile
+[ 21%] Creating directories for 'swiglu_downproj_kernels_preprocess'
+[ 23%] No download step for 'swiglu_downproj_kernels_preprocess'
+[ 26%] No update step for 'swiglu_downproj_kernels_preprocess'
+[ 28%] No patch step for 'swiglu_downproj_kernels_preprocess'
+[ 30%] Performing configure step for 'swiglu_downproj_kernels_preprocess'
+-- The C compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done
+-- Generating done
+-- Build files have been written to: /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build
+[ 33%] Performing build step for 'swiglu_downproj_kernels_preprocess'
+[ 22%] Building CXX object CMakeFiles/preprocess_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aic_downproj.cpp.o
+[ 22%] Building CXX object CMakeFiles/preprocess_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aiv_swiglu.cpp.o
+[ 33%] Building CXX object CMakeFiles/aiv_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aiv_swiglu.cpp.o
+[ 44%] Building CXX object CMakeFiles/aic_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aiv_swiglu.cpp.o
+[ 66%] Building CXX object CMakeFiles/preprocess_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/mix_swiglu_downproj.cpp.o
+[ 66%] Building CXX object CMakeFiles/aiv_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aic_downproj.cpp.o
+[ 66%] Built target preprocess_obj
+[ 77%] Building CXX object CMakeFiles/aiv_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/mix_swiglu_downproj.cpp.o
+[ 88%] Building CXX object CMakeFiles/aic_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aic_downproj.cpp.o
+[100%] Building CXX object CMakeFiles/aic_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/mix_swiglu_downproj.cpp.o
+[100%] Built target aiv_obj
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build/CMakeFiles/aiv_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aiv_swiglu.cpp.o -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build/CMakeFiles/aiv_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aiv_swiglu.cpp.o/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build/CMakeFiles/aiv_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aic_downproj.cpp.o -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build/CMakeFiles/aiv_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aic_downproj.cpp.o/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build/CMakeFiles/aiv_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/mix_swiglu_downproj.cpp.o -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build/CMakeFiles/aiv_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/mix_swiglu_downproj.cpp.o[100%] Built target merge_aiv_obj_text
+[100%] Built target aic_obj
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build/CMakeFiles/aic_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aiv_swiglu.cpp.o -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build/CMakeFiles/aic_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aiv_swiglu.cpp.o/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build/CMakeFiles/aic_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aic_downproj.cpp.o -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build/CMakeFiles/aic_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aic_downproj.cpp.o/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build/CMakeFiles/aic_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/mix_swiglu_downproj.cpp.o -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_preprocess-prefix/src/swiglu_downproj_kernels_preprocess-build/CMakeFiles/aic_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/mix_swiglu_downproj.cpp.o[100%] Built target merge_aic_obj_text
+[100%] Built target _host_cpp
+[ 35%] No install step for 'swiglu_downproj_kernels_preprocess'
+[ 38%] Completed 'swiglu_downproj_kernels_preprocess'
+[ 38%] Built target swiglu_downproj_kernels_preprocess
+[ 45%] Creating directories for 'swiglu_downproj_kernels_host'
+[ 45%] Creating directories for 'swiglu_downproj_kernels_aic_device'
+[ 45%] Creating directories for 'swiglu_downproj_kernels_aiv_device'
+[ 47%] No download step for 'swiglu_downproj_kernels_aiv_device'
+[ 50%] No download step for 'swiglu_downproj_kernels_host'
+[ 52%] No download step for 'swiglu_downproj_kernels_aic_device'
+[ 54%] No update step for 'swiglu_downproj_kernels_host'
+[ 59%] No update step for 'swiglu_downproj_kernels_aiv_device'
+[ 59%] No update step for 'swiglu_downproj_kernels_aic_device'
+[ 66%] No patch step for 'swiglu_downproj_kernels_host'
+[ 66%] No patch step for 'swiglu_downproj_kernels_aic_device'
+[ 66%] No patch step for 'swiglu_downproj_kernels_aiv_device'
+[ 73%] Performing configure step for 'swiglu_downproj_kernels_aiv_device'
+[ 73%] Performing configure step for 'swiglu_downproj_kernels_aic_device'
+[ 73%] Performing configure step for 'swiglu_downproj_kernels_host'
+-- The C compiler identification is GNU 11.4.0
+-- The C compiler identification is GNU 11.4.0
+-- The C compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting CXX compiler ABI info
+-- Detecting C compile features - done
+-- Detecting C compiler ABI info - done
+-- Detecting CXX compiler ABI info
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Detecting CXX compiler ABI info - done
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Detecting CXX compile features - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done
+-- Configuring done
+-- Configuring done
+-- Generating done
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    ASCEND_PYTHON_EXECUTABLE
+
+
+-- Build files have been written to: /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_host-prefix/src/swiglu_downproj_kernels_host-build
+-- Generating done
+-- Build files have been written to: /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aic_device-prefix/src/swiglu_downproj_kernels_aic_device-build
+-- Generating done
+-- Build files have been written to: /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aiv_device-prefix/src/swiglu_downproj_kernels_aiv_device-build
+[ 80%] Performing build step for 'swiglu_downproj_kernels_aiv_device'
+[ 80%] Performing build step for 'swiglu_downproj_kernels_host'
+[ 80%] Performing build step for 'swiglu_downproj_kernels_aic_device'
+[100%] Building CXX object CMakeFiles/device_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/build/auto_gen/swiglu_downproj_kernels/auto_gen_mix_swiglu_downproj.cpp.o
+[ 33%] Building CXX object CMakeFiles/host_bisheng_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aiv_swiglu.cpp.o
+[100%] Building CXX object CMakeFiles/device_aiv_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/build/auto_gen/swiglu_downproj_kernels/auto_gen_aiv_swiglu.cpp.o
+[ 50%] Building CXX object CMakeFiles/device_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/build/auto_gen/swiglu_downproj_kernels/auto_gen_mix_swiglu_downproj.cpp.o
+[ 66%] Building CXX object CMakeFiles/host_bisheng_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/aic_downproj.cpp.o
+[100%] Building CXX object CMakeFiles/host_bisheng_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/mix_swiglu_downproj.cpp.o
+[100%] Built target device_obj
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld  -m aicorelinux -r  -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aiv_device-prefix/src/swiglu_downproj_kernels_aiv_device-build/CMakeFiles/device_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/build/auto_gen/swiglu_downproj_kernels/auto_gen_mix_swiglu_downproj.cpp.o -static -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aiv_device_dir/device.o
+[100%] Built target merge_device_obj
+[100%] Building CXX object CMakeFiles/device_aic_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/build/auto_gen/swiglu_downproj_kernels/auto_gen_aic_downproj.cpp.o
+[100%] Built target device_aiv_obj
+[100%] Built target host_bisheng_obj
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld  -m aicorelinux -r  -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aiv_device-prefix/src/swiglu_downproj_kernels_aiv_device-build/CMakeFiles/device_aiv_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/build/auto_gen/swiglu_downproj_kernels/auto_gen_aiv_swiglu.cpp.o -static -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aiv_device_dir/device_aiv.o
+[ 83%] Performing install step for 'swiglu_downproj_kernels_host'
+[100%] Built target merge_aiv_device_obj
+[ 85%] No install step for 'swiglu_downproj_kernels_aiv_device'
+Consolidate compiler generated dependencies of target host_bisheng_obj
+[ 88%] Completed 'swiglu_downproj_kernels_aiv_device'
+[100%] Built target host_bisheng_obj
+Install the project...
+-- Install configuration: "Release"
+-- Installing: /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_host_dir/./objects-Release/host_bisheng_obj/opt/atomgit/swiglu_downproj/build_swiglu/aiv_swiglu.cpp.o
+-- Installing: /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_host_dir/./objects-Release/host_bisheng_obj/opt/atomgit/swiglu_downproj/build_swiglu/aic_downproj.cpp.o
+-- Installing: /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_host_dir/./objects-Release/host_bisheng_obj/opt/atomgit/swiglu_downproj/build_swiglu/mix_swiglu_downproj.cpp.o
+[ 88%] Built target swiglu_downproj_kernels_aiv_device
+[ 90%] Completed 'swiglu_downproj_kernels_host'
+[ 90%] Built target swiglu_downproj_kernels_host
+[100%] Built target device_obj
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld  -m aicorelinux -r  -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aic_device-prefix/src/swiglu_downproj_kernels_aic_device-build/CMakeFiles/device_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/build/auto_gen/swiglu_downproj_kernels/auto_gen_mix_swiglu_downproj.cpp.o -static -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aic_device_dir/device.o
+[100%] Built target merge_device_obj
+[100%] Built target device_aic_obj
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld  -m aicorelinux -r  -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aic_device-prefix/src/swiglu_downproj_kernels_aic_device-build/CMakeFiles/device_aic_obj.dir/opt/atomgit/swiglu_downproj/build_swiglu/build/auto_gen/swiglu_downproj_kernels/auto_gen_aic_downproj.cpp.o -static -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aic_device_dir/device_aic.o
+[100%] Built target merge_aic_device_obj
+[ 92%] No install step for 'swiglu_downproj_kernels_aic_device'
+[ 95%] Completed 'swiglu_downproj_kernels_aic_device'
+[ 95%] Built target swiglu_downproj_kernels_aic_device
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld -x -m aicorelinux   -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aic_device_dir/device.o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aiv_device_dir/device.o -static -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_merge_obj_dir/device.o
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld -x -m aicorelinux   -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aic_device_dir/device_aic.o -static -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_merge_obj_dir/device_aic.o
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld -x -m aicorelinux   -Ttext=0 /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_aiv_device_dir/device_aiv.o -static -o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_merge_obj_dir/device_aiv.o
+[ 95%] Built target swiglu_downproj_kernels_merge_obj
+[ 97%] Building CXX object CMakeFiles/swiglu_downproj_kernels_host_stub_obj.dir/auto_gen/swiglu_downproj_kernels/host_stub.cpp.o
+[ 97%] Built target swiglu_downproj_kernels_host_stub_obj
+[100%] Linking CXX shared library lib/libswiglu_downproj_kernels.so
+/usr/local/Ascend/cann-9.2.1/bin/ascendc_pack_kernel /opt/atomgit/swiglu_downproj/build_swiglu/build/CMakeFiles/swiglu_downproj_kernels_host_stub_obj.dir/auto_gen/swiglu_downproj_kernels/host_stub.cpp.o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_merge_obj_dir/device.o 0 /opt/atomgit/swiglu_downproj/build_swiglu/build/CMakeFiles/swiglu_downproj_kernels_host_stub_obj.dir/auto_gen/swiglu_downproj_kernels/host_stub.cpp.o
+/usr/local/Ascend/cann-9.2.1/bin/ascendc_pack_kernel /opt/atomgit/swiglu_downproj/build_swiglu/build/CMakeFiles/swiglu_downproj_kernels_host_stub_obj.dir/auto_gen/swiglu_downproj_kernels/host_stub.cpp.o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_merge_obj_dir/device_aiv.o 1 /opt/atomgit/swiglu_downproj/build_swiglu/build/CMakeFiles/swiglu_downproj_kernels_host_stub_obj.dir/auto_gen/swiglu_downproj_kernels/host_stub.cpp.o
+/usr/local/Ascend/cann-9.2.1/bin/ascendc_pack_kernel /opt/atomgit/swiglu_downproj/build_swiglu/build/CMakeFiles/swiglu_downproj_kernels_host_stub_obj.dir/auto_gen/swiglu_downproj_kernels/host_stub.cpp.o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_merge_obj_dir/device_aic.o 2 /opt/atomgit/swiglu_downproj/build_swiglu/build/CMakeFiles/swiglu_downproj_kernels_host_stub_obj.dir/auto_gen/swiglu_downproj_kernels/host_stub.cpp.o
+recompile: /usr/bin/c++ -fPIC -O3 -DNDEBUG -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -s -shared -Wl,-soname,libswiglu_downproj_kernels.so -o lib/libswiglu_downproj_kernels.so CMakeFiles/swiglu_downproj_kernels_host_stub_obj.dir/auto_gen/swiglu_downproj_kernels/host_stub.cpp.o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_host_dir/objects-Release/host_bisheng_obj/opt/atomgit/swiglu_downproj/build_swiglu/aic_downproj.cpp.o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_host_dir/objects-Release/host_bisheng_obj/opt/atomgit/swiglu_downproj/build_swiglu/aiv_swiglu.cpp.o /opt/atomgit/swiglu_downproj/build_swiglu/build/swiglu_downproj_kernels_host_dir/objects-Release/host_bisheng_obj/opt/atomgit/swiglu_downproj/build_swiglu/mix_swiglu_downproj.cpp.o    -L/usr/local/Ascend/cann-9.2.1/lib64  -L/usr/local/Ascend/cann-9.2.1/tools/simulator/Ascend910B4/lib  /usr/local/Ascend/cann-9.2.1/lib64/libascendc_runtime.a -lascend_dump -lc_sec
+[100%] Built target swiglu_downproj_kernels
+Built OK: /opt/atomgit/swiglu_downproj/build_swiglu/build/lib/libswiglu_downproj_kernels.so
+
+=== 2. Correctness + Edge Cases (N<320, K>4096) + 50x Mutated ACLGraph Replays ===
+  (  1,4096,4096) PASS: Serial=6.10e-05 PDL=6.10e-05 MIX=6.10e-05
+  (  7,4096,4096) PASS: Serial=2.44e-04 PDL=2.44e-04 MIX=2.44e-04
+  ( 16,4096,4096) PASS: Serial=0.00e+00 PDL=0.00e+00 MIX=0.00e+00
+  ( 32,4096,4096) PASS: Serial=0.00e+00 PDL=0.00e+00 MIX=0.00e+00
+  ( 64,4096,4096) PASS: Serial=2.44e-04 PDL=2.44e-04 MIX=2.44e-04 + 50x mutated ACLGraph replays (PDL & MIX) PASS!
+  (128,4096,4096) PASS: Serial=2.44e-04 PDL=2.44e-04 MIX=2.44e-04
+  ( 16,4096,5120) PASS: Serial=0.00e+00 PDL=0.00e+00 MIX=0.00e+00
+  ( 64,4096,5120) PASS: Serial=2.44e-04 PDL=2.44e-04 MIX=2.44e-04
+  (128,4096,5120) PASS: Serial=2.44e-04 PDL=2.44e-04 MIX=2.44e-04
+  ( 16,4096,8192) PASS: Serial=0.00e+00 PDL=0.00e+00 MIX=0.00e+00
+  ( 64,4096,8192) PASS: Serial=2.44e-04 PDL=2.44e-04 MIX=2.44e-04
+  (128,4096,8192) PASS: Serial=2.44e-04 PDL=2.44e-04 MIX=2.44e-04
+  ( 16, 128,4096) PASS: Serial=7.63e-06 PDL=7.63e-06 MIX=7.63e-06
+  FRACTAL_NZ (format=29) F.linear baseline enabled: True
+
+=== 3. Cycle-Accurate Overlap Timeline (PDL vs MIX, 50 MHz) ===
+  ( 16,4096,4096) PDL: aiv=[ 0.00..10.98] | aic_start= 6.46 pref_iss= 8.10 sync_done=11.04 aic_done=22.58 us (handoff=+0.06 us)
+  ( 16,4096,4096) MIX: aiv=[ 5.54..11.86] | aic_start= 0.00 pref_iss= 3.24 sync_done=12.12 aic_done=25.82 us (handoff=+0.26 us)
+  ( 64,4096,4096) PDL: aiv=[ 0.00..14.28] | aic_start= 5.28 pref_iss= 7.88 sync_done=14.40 aic_done=29.54 us (handoff=+0.12 us)
+  ( 64,4096,4096) MIX: aiv=[ 0.00..13.64] | aic_start= 0.76 pref_iss= 9.96 sync_done=13.88 aic_done=31.14 us (handoff=+0.24 us)
+  ( 64,4096,8192) PDL: aiv=[ 0.00..17.04] | aic_start= 6.74 pref_iss= 9.36 sync_done=17.42 aic_done=59.20 us (handoff=+0.38 us)
+  ( 64,4096,8192) MIX: aiv=[ 0.00..17.72] | aic_start= 1.02 pref_iss=10.26 sync_done=18.00 aic_done=49.22 us (handoff=+0.28 us)
+  (128,4096,8192) PDL: aiv=[ 0.00..22.34] | aic_start= 6.84 pref_iss=10.82 sync_done=22.68 aic_done=68.72 us (handoff=+0.34 us)
+  (128,4096,8192) MIX: aiv=[ 0.00..20.68] | aic_start= 0.62 pref_iss= 1.26 sync_done=21.00 aic_done=74.10 us (handoff=+0.32 us)
+
+=== 4. Standalone AIV SwiGLU Micro-Benchmark (NPUGraph P50 us) ===
+  (M, K)       | aclnnSwiGLU |   OurAIV |     Delta
+  (  1,4096)   |        4.40 |     3.46 |   +21.4%
+  ( 16,4096)   |        6.84 |     6.07 |   +11.3%
+  ( 32,4096)   |        9.87 |     7.45 |   +24.5%
+  ( 64,4096)   |       11.35 |     8.04 |   +29.2%
+  (128,4096)   |       12.17 |     9.42 |   +22.6%
+  (  1,8192)   |        5.02 |     3.60 |   +28.1%
+  ( 16,8192)   |        9.83 |     7.36 |   +25.1%
+  ( 32,8192)   |       11.38 |     8.02 |   +29.5%
+  ( 64,8192)   |       12.39 |     9.22 |   +25.6%
+  (128,8192)   |       13.75 |    11.45 |   +16.8%
+
+=== 5. L2-HOT FAIR SHOWDOWN under NPUGraph (P50 us) ===
+Shape (M,N,K)   | aclnnPr | aclnnOut | aclnnNZ | aclnnLn |  OurAIC |  Serial |     PDL |     MIX | PDL/Ser | MIX/Ser |      Best/Out
+(  1,4096,4096) |   20.64 |    20.63 |   20.59 |   17.86 |   15.35 |   17.10 |   17.35 |   22.91 |   -1.5% |  -34.0% | Ser  +17.1%
+(  8,4096,4096) |   21.69 |    21.67 |   21.52 |   17.97 |   15.89 |   18.72 |   18.12 |   23.13 |   +3.2% |  -23.6% | PDL  +16.4%
+( 16,4096,4096) |   22.59 |    22.62 |   21.96 |   17.37 |   16.51 |   20.91 |   19.54 |   23.81 |   +6.5% |  -13.9% | PDL  +13.6%
+( 32,4096,4096) |   28.70 |    28.64 |   28.56 |   20.29 |   19.21 |   25.12 |   22.43 |   26.18 |  +10.7% |   -4.2% | PDL  +21.7%
+( 64,4096,4096) |   34.75 |    34.76 |   35.05 |   25.19 |   21.98 |   28.32 |   25.42 |   29.11 |  +10.3% |   -2.8% | PDL  +26.9%
+(128,4096,4096) |   40.63 |    40.65 |   40.85 |   30.14 |   27.44 |   34.87 |   31.85 |   39.16 |   +8.7% |  -12.3% | PDL  +21.7%
+(  1,4096,5120) |   23.94 |    24.03 |   23.74 |   21.15 |   21.10 |   22.91 |   22.50 |   28.20 |   +1.8% |  -23.1% | PDL   +6.4%
+(  8,4096,5120) |   25.37 |    25.51 |   25.26 |   21.20 |   21.48 |   25.06 |   23.39 |   28.35 |   +6.7% |  -13.1% | PDL   +8.3%
+( 16,4096,5120) |   25.96 |    26.00 |   24.98 |   20.32 |   21.80 |   27.21 |   24.67 |   28.57 |   +9.3% |   -5.0% | PDL   +5.1%
+( 32,4096,5120) |   34.68 |    34.52 |   34.44 |   26.23 |   23.12 |   28.74 |   25.78 |   29.52 |  +10.3% |   -2.7% | PDL  +25.3%
+( 64,4096,5120) |   39.71 |    39.71 |   39.89 |   30.09 |   25.70 |   32.82 |   29.47 |   33.43 |  +10.2% |   -1.9% | PDL  +25.8%
+(128,4096,5120) |   46.88 |    46.87 |   47.16 |   36.05 |   32.26 |   40.37 |   37.23 |   44.79 |   +7.8% |  -10.9% | PDL  +20.6%
+(  1,4096,8192) |   34.94 |    34.93 |   34.26 |   31.72 |   34.67 |   36.29 |   35.57 |   41.04 |   +2.0% |  -13.1% | PDL   -1.8%
+(  8,4096,8192) |   36.87 |    36.83 |   36.12 |   31.53 |   33.74 |   37.70 |   35.61 |   40.33 |   +5.6% |   -7.0% | PDL   +3.3%
+( 16,4096,8192) |   46.72 |    46.55 |   40.13 |   37.13 |   39.88 |   46.88 |   43.52 |   47.88 |   +7.2% |   -2.1% | PDL   +6.5%
+( 32,4096,8192) |   50.39 |    50.49 |   47.78 |   41.07 |   35.23 |   42.03 |   38.70 |   42.76 |   +7.9% |   -1.8% | PDL  +23.3%
+( 64,4096,8192) |   69.30 |    70.06 |   55.50 |   57.40 |   44.49 |   53.72 |   50.09 |   53.91 |   +6.8% |   -0.4% | PDL  +28.5%
+(128,4096,8192) |   69.83 |    69.85 |   66.67 |   56.98 |   48.39 |   57.50 |   54.71 |   62.27 |   +4.9% |   -8.3% | PDL  +21.7%
+
+=== 6. L2-COLD (>320 MB Multi-Layer MLP Decode) FAIR SHOWDOWN under NPUGraph (P50 us) ===
+Shape (M,N,K)   | aclnnPr | aclnnOut | aclnnNZ | aclnnLn |  OurAIC |  Serial |     PDL |     MIX | PDL/Ser | MIX/Ser |      Best/Out
+(  1,4096,4096) |   53.81 |    53.82 |   52.87 |   50.65 |   49.93 |   52.30 |   51.48 |   56.09 |   +1.6% |   -7.3% | PDL   +4.4%
+(  8,4096,4096) |   54.89 |    54.79 |   53.77 |   51.07 |   50.72 |   53.89 |   51.89 |   56.53 |   +3.7% |   -4.9% | PDL   +5.3%
+( 16,4096,4096) |   56.40 |    56.54 |   56.32 |   51.28 |   51.28 |   55.63 |   52.26 |   57.09 |   +6.1% |   -2.6% | PDL   +7.6%
+( 32,4096,4096) |   60.50 |    60.58 |   60.23 |   52.96 |   52.51 |   58.02 |   53.68 |   58.36 |   +7.5% |   -0.6% | PDL  +11.4%
+( 64,4096,4096) |   62.80 |    62.71 |   62.65 |   53.00 |   53.58 |   59.74 |   55.35 |   59.99 |   +7.4% |   -0.4% | PDL  +11.7%
+(128,4096,4096) |   65.48 |    65.62 |   65.26 |   54.84 |   56.17 |   63.40 |   57.93 |   64.05 |   +8.6% |   -1.0% | PDL  +11.7%
+(  1,4096,5120) |   68.27 |    68.50 |   64.88 |   65.26 |   67.03 |   69.33 |   68.43 |   73.19 |   +1.3% |   -5.6% | PDL   +0.1%
+(  8,4096,5120) |   69.41 |    69.55 |   66.02 |   65.15 |   67.22 |   71.14 |   68.34 |   73.32 |   +3.9% |   -3.1% | PDL   +1.7%
+( 16,4096,5120) |   71.25 |    71.80 |   68.29 |   66.03 |   67.47 |   73.19 |   68.85 |   73.52 |   +5.9% |   -0.4% | PDL   +4.1%
+( 32,4096,5120) |   76.58 |    76.57 |   73.20 |   68.12 |   67.54 |   73.62 |   68.97 |   73.88 |   +6.3% |   -0.3% | PDL   +9.9%
+( 64,4096,5120) |   79.11 |    78.74 |   75.38 |   68.80 |   68.76 |   75.65 |   70.69 |   75.51 |   +6.6% |   +0.2% | PDL  +10.2%
+(128,4096,5120) |   82.83 |    82.82 |   77.90 |   72.40 |   73.28 |   79.63 |   75.01 |   80.80 |   +5.8% |   -1.5% | PDL   +9.4%
+(  1,4096,8192) |  101.68 |   102.36 |  100.48 |   98.05 |  109.14 |  111.52 |  110.31 |  114.76 |   +1.1% |   -2.9% | PDL   -7.8%
+(  8,4096,8192) |  104.12 |   104.08 |  102.29 |   98.03 |  109.70 |  113.22 |  110.05 |  114.66 |   +2.8% |   -1.3% | PDL   -5.7%
+( 16,4096,8192) |  112.15 |   112.47 |  106.07 |  106.42 |  109.19 |  114.67 |  110.72 |  115.13 |   +3.4% |   -0.4% | PDL   +1.6%
+( 32,4096,8192) |  111.76 |   111.56 |  111.06 |  102.07 |  108.65 |  115.03 |  111.78 |  115.68 |   +2.8% |   -0.6% | PDL   -0.2%
+( 64,4096,8192) |  113.70 |   113.20 |  113.79 |  102.69 |  113.51 |  119.17 |  115.66 |  118.73 |   +2.9% |   +0.4% | PDL   -2.2%
+(128,4096,8192) |  119.85 |   120.50 |  117.50 |  108.71 |  125.39 |  132.51 |  133.75 |  136.06 |   -0.9% |   -2.7% | Ser  -10.0%
+
+SWIGLU_DOWNPROJ_COMPLETE_SUCCESS

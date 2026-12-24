@@ -1,0 +1,66 @@
+{
+  "arch_id": "arch35",
+  "soc_examples": ["Ascend950PR", "Ascend950DT", "ascend950dt_9582", "Atlas_A5_SuperPoD"],
+  "verified_on": {
+    "source": "Extracted from vllm-ascend main Dockerfile.a5 (CANN 9.3.0) and csrc/moe/chunk_gated_delta_rule_fwd_h_vllm/op_kernel/arch35/",
+    "live_silicon_verified": false,
+    "date": "2026-12-23"
+  },
+  "topology": {
+    "aic_cores": 32,
+    "aiv_cores": 64,
+    "aiv_per_aic_ratio": 2,
+    "system_cycle_mhz": 50.0,
+    "hbm_bandwidth_tb_s_dt": 4.0,
+    "interconnect_unified_bus_tb_s": 2.0,
+    "cacheline_bytes": 64,
+    "min_access_granularity_bytes": 128
+  },
+  "sram_bytes": {
+    "l1": 1048576,
+    "ub": 262144,
+    "l0a_total": 65536,
+    "l0a_bank": 32768,
+    "l0b_total": 65536,
+    "l0b_bank": 32768,
+    "l0c": 262144
+  },
+  "programming_model": {
+    "simd_vector": true,
+    "simt_vector": true,
+    "direct_cube_to_ub": true,
+    "native_fp8": true,
+    "native_fp4": true,
+    "fractal_m": 16,
+    "fractal_n": 16,
+    "fractal_k_fp16": 16
+  },
+  "measured_microprobes_us": {},
+  "hard_invariants": [
+    {
+      "id": "ARCH35_DIRECT_CUBE_TO_UB",
+      "severity": "architecture",
+      "rule": "Ascend 950 (arch35 / Atlas A5) supports direct Cube-to-Vector on-chip UB transfer (useDirectFp32Ub) synchronized via AscendC::CrossCoreSetFlag<0x4, PIPE_V> / CrossCoreWaitFlag<0x4, PIPE_V>, eliminating the GM round-trip required on dav-c220."
+    },
+    {
+      "id": "ARCH35_SIMD_SIMT_DUAL_MODEL",
+      "severity": "architecture",
+      "rule": "Supports both SIMD vector pipelines and SIMT thread-level execution with 128-byte fine-grained memory access (vs 512B legacy), enabling efficient sparse attention, MoE token routing, and irregular KV-cache kernels."
+    },
+    {
+      "id": "ARCH35_NATIVE_FP8_FP4",
+      "severity": "perf_critical",
+      "rule": "Ascend 950DT supports native FP8 (1 PFLOPS) and FP4 (2 PFLOPS) compute; prioritize MXFP8/FP8/MXFP4 epilogue and dynamic-quant fusion targets."
+    },
+    {
+      "id": "ARCH35_UNIFIEDBUS_COMM_COMPUTE_OVERLAP",
+      "severity": "architecture",
+      "rule": "On Atlas 950 SuperPoD (up to 8,192 NPUs via 2 TB/s UnifiedBus), overlap MoE All-to-All dispatch/combine directly with GroupedMatmul and Vector epilogues."
+    },
+    {
+      "id": "ARCH35_CALIBRATION_REQUIRED",
+      "severity": "note",
+      "rule": "SRAM sizes and core counts for specific SKU variants (950PR vs 950DT) MUST be confirmed via hardware micro-probes upon first live A5 silicon access before hardcoding tile caps."
+    }
+  ]
+}
