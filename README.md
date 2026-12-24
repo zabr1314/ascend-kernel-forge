@@ -1,10 +1,59 @@
 # AscendKernelForge
 
-**Autonomous Hardware-in-the-Loop Ascend C / Triton Kernel Synthesis, Silicon Knowledge Base, Diagnostic Engine, and Anti-Cheat Verifier for Huawei Ascend NPUs (`dav-c220` 910B/910C & `arch35` Ascend 950PR/950DT).**
+**Air-Gapped Hardware-in-the-Loop Ascend C / Triton-Ascend Kernel Synthesis, Silicon Knowledge Base, Diagnostic Self-Repair Engine, and Anti-Cheat Verifier for Huawei Ascend NPUs (`dav-c220` verified on 910B4; `arch35` experimental public-source profile).**
 
-Generic LLM coding agents fail badly on domestic NPUs for two reasons: (1) they lack bare-metal silicon invariants (L1 512 KB cap, 32 KB physical L0A/L0B banks, Cube `<10` erratum, L2 coherence-directory storms, FFTS+ MIX launch tax), and (2) naive benchmark loops reward-hack (caching outputs, skipping L2-cold rings, ignoring `FRACTAL_NZ` weights).
+Generic LLM coding agents fail on domestic NPUs for three reasons:
+1. **No bare-metal silicon invariants** — they violate physical L1 512 KB caps, 32 KB dual-bank L0A/L0B alignment (`error 507015`), Cube `<10` errata, UB 192 KB limits, L2 coherence-directory storms, and FFTS+ MIX launch taxes.
+2. **Reward-hacking benchmarks** — naive loops cache outputs across reused addresses, benchmark only L2-hot inputs, skip `FRACTAL_NZ` baselines, or omit zero-row/wide-`K` edge cases.
+3. **Intranet air-gap & security blockers** — domestic chip-vendor and enterprise R&D environments prohibit sending kernel code to overseas closed cloud APIs.
 
-**AscendKernelForge** solves both by pairing an **evolutionary hardware-in-the-loop engine** (`akf`) with **strict anti-cheat verification** — and proves itself across **three real Transformer production operator chains (FP16 & W8A8 INT8)** on live **Huawei Ascend 910B4 (CANN 9.2.1)** silicon.
+**AscendKernelForge (`akf`)** solves all three by pairing an **air-gapped domestic open-source LLM closed-loop engine** (OpenAI-compatible direct connection to **DeepSeek-R1/V3** or **Qwen3-Coder** via local/intranet **Ollama / vLLM / SGLang**, guarded by `airgap_strict=True`) with a **pre-compile static SRAM/UB/dual-bank gate**, **automated `diagnoser.py` self-repair feedback**, and a **strict anti-cheat verifier** — validated across **four production Transformer operator chains (FP16 & W8A8 INT8)** on live **Huawei Ascend 910B4 (CANN 9.2.1)** silicon.
+
+---
+
+## Air-Gapped Closed-Loop Architecture (Zero Overseas Cloud API Dependency)
+
+```text
+PyTorch OperatorSpec (swiglu_quant / rmsnorm_linear / custom)
+   │
+   ▼
+[Hardware KB Injection]  hardware_kb/dav_c220_910b4.json (verified) | arch35 (experimental)
+   │
+   ▼
+[Air-Gapped Domestic Open-Source LLM]  DeepSeek-R1/V3 · Qwen3-Coder via Ollama / vLLM / SGLang
+   │   ▲  (airgap_strict=True physically blocks non-loopback / non-RFC1918 public endpoints;
+   │   │   strips <think>...</think> reasoning blocks automatically)
+   ▼   │
+[Pre-Compile Static Gate]  L1 512KB · L0A/L0B 32KB Dual-Bank · UB 192KB · Zero-Scale / SyncAll Lint
+   │   │  (rejections feed exact static errors back to next generation)
+   ▼   │
+[Pluggable Executor]  LocalNPURunner | DockerNPURunner (--network=none) | SSHNPURunner | LocalMockNPURunner
+   │   │
+   ▼   │
+[Automated Diagnoser]  diagnoser.py parses bisheng / Triton-Ascend / CANN errors (507015, UB spill,
+   │   │  EZ9999, stale flags, zero-scale NaN) -> injects root-cause + required patch back to LLM!
+   ▼   │
+[Strict Anti-Cheat Gate]  verifier.py enforces L2-Cold rings, 50x mutated replays, FRACTAL_NZ,
+   │                      q_diff==0, zero-row guard, wide-K (>4096), NaN-free outputs
+   ▼
+[Reproducible Audit Trail]  trajectory.jsonl (Gen 0 -> Gen N) + candidates/gen*.{py,cpp} + raw logs
+```
+
+> **90-Second Live 910B4 Recording Status**: One-click terminal demo & recorder scripts are ready in [`scripts/demo_closed_loop.py`](scripts/demo_closed_loop.py) and [`scripts/record_demo.sh`](scripts/record_demo.sh). Offline CI simulation (`--offline-demo`, explicitly badged as simulated) passes end-to-end today; the live one-take **Ascend 910B4 + local open-source model** recording will be attached here on the next idle 910B4 slot using:
+> ```bash
+> bash scripts/record_demo.sh --preset ollama --model qwen3-coder:30b --runner local
+> ```
+
+---
+
+## Honest Scope & Hardware Verification Boundaries
+
+| Component / Profile | Verification Status | Notes |
+|---|---|---|
+| `hardware_kb/dav_c220_910b4.json` | **Live Silicon Verified** | Measured on Huawei Ascend 910B4 (`CANN 9.2.1`, `torch_npu 2.9.0`, `triton_ascend 3.6.0.post3`). |
+| `hardware_kb/arch35_ascend950.json` | **Experimental (Public Source Only)** | **NOT verified on live Ascend 950 silicon** and NOT derived from vendor NDA docs. Provisional estimates from public upstream `vllm-ascend` source (`Dockerfile.a5` / `op_kernel/arch35/`); `akf` automatically injects an `[EXPERIMENTAL — NOT LIVE-SILICON VERIFIED]` banner into prompts. |
+| Warheads #1–#4 (`kernels/*/results/*.log`) | **Live 910B4 Verified** | Verbatim NPUGraph P50 logs from real Ascend 910B4 hardware. |
+| `LocalMockNPURunner` / `--offline-demo` | **Offline Simulation Only** | Strictly for laptop/CI smoke testing of the closed loop (`diagnoser.py` → self-repair → `verifier.py` → `trajectory.jsonl`). Every log and JSONL record explicitly stamps `runner_mode: "offline_mock_simulation"` and `llm_simulated: true`. |
 
 ---
 
@@ -56,19 +105,23 @@ Guided by `dav_c220_910b4.json` + `akf suggest-tiles`, **Gen 0 compiled & passed
 
 ---
 
-## Architecture of `AscendKernelForge`
+## Repository Layout
 
 ```text
 hardware_kb/
 ├── dav_c220_910b4.json          # Live-verified 910B4/910C invariants, micro-probes & errata
-└── arch35_ascend950.json        # Ascend 950PR/950DT (Atlas A5) target profile (CANN 9.3 / arch35:
-                                 #   CrossCoreSetFlag<0x4>, useDirectFp32Ub, SIMD+SIMT, 128B, FP8/FP4)
+└── arch35_ascend950.json        # EXPERIMENTAL forward-looking profile (public source only;
+                                 #   live_silicon_verified=false; NDA disclaimer included)
 src/ascend_kernel_forge/
-├── kb.py                        # Hardware KB loader + pre-compile Static SRAM & 20-AIC wave validator
-├── diagnoser.py                 # Ascend C / bisheng / CANN runtime & 50 MHz timeline error diagnoser
-├── verifier.py                  # Strict Anti-Cheat log parser & gatekeeper (50x replay, L2-cold, NZ, NaN)
-├── evolver.py                   # Autonomous Generate -> Static Gate -> NPU Run -> Diagnose -> Verify loop
-└── cli.py                       # `akf` CLI
+├── kb.py                        # Hardware KB loader + Static SRAM / 32KB Bank / UB / Kernel Lint Gate
+├── llm.py                       # Air-gapped domestic LLM client (Ollama/vLLM/SGLang + firewall + <think> parser)
+├── diagnoser.py                 # Ascend C / Triton-Ascend / bisheng / CANN runtime & 50 MHz timeline diagnoser
+├── verifier.py                  # Strict Anti-Cheat log parser (GEMM+PDL & single-op profiles)
+├── evolver.py                   # True LLM closed loop + Local/Docker/SSH/Mock runners + JSONL trajectory
+└── cli.py                       # `akf` CLI (`kb`, `check-sram`, `suggest-tiles`, `diagnose`, `verify`, `evolve`)
+scripts/
+├── demo_closed_loop.py          # One-click terminal demo (live Ollama/vLLM/SGLang or --offline-demo)
+└── record_demo.sh               # 90-second asciinema / script one-take recorder
 kernels/
 ├── rmsnorm_linear/              # Warhead #1 verified V1->V6 trace
 ├── swiglu_downproj/             # Warhead #2 full Ascend C sources, bench & Gen0->Gen2 910B4 logs
@@ -84,8 +137,22 @@ kernels/
 pip install -e .
 pytest -v
 
+# 1. Inspect Hardware Knowledge Base (verified dav-c220 vs experimental arch35)
 akf kb --target dav-c220
-akf kb --target ascend950dt
+akf kb --target arch35
+
+# 2. Run air-gapped domestic open-source LLM closed-loop evolution (zero overseas API!)
+#    a) Local Ollama (Qwen3-Coder / DeepSeek-R1) + real Ascend NPU host:
+akf evolve --operator swiglu_quant --preset ollama --model qwen3-coder:30b --runner local --max-gens 4
+
+#    b) Intranet vLLM / SGLang server + isolated air-gapped Docker NPU container:
+akf evolve --operator swiglu_quant --preset vllm --base-url http://10.0.0.8:8000/v1 \
+    --model deepseek-ai/DeepSeek-R1-Distill-Qwen-32B --runner docker --docker-image ascend-cann:9.2.1
+
+#    c) Offline CI smoke demo (explicitly badged simulation; runs without NPU or live LLM):
+python3 scripts/demo_closed_loop.py --offline-demo
+
+# 3. Standalone static check, failure diagnosis & anti-cheat verification
 akf check-sram --target dav-c220 --M 64 --N 4096 --K 8192 --BM 64 --BN 208 --BK-L1 256 --BK-L0 64 --stages 4
 akf suggest-tiles --target dav-c220 --M 64 --N 4096 --K 8192 --top 5
 akf diagnose path/to/build_or_run.log

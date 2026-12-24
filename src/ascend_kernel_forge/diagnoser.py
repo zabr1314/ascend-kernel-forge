@@ -1,4 +1,4 @@
-"""Ascend C / bisheng / CANN Runtime & 50 MHz Cycle Timeline Diagnoser."""
+"""Ascend C / Triton-Ascend / bisheng / CANN Runtime & 50 MHz Cycle Timeline Diagnoser."""
 from __future__ import annotations
 
 import re
@@ -70,6 +70,25 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         ),
     ),
     (
+        re.compile(
+            r"OutOfResources|out of resource.*ub|vector register spill|ub size.*exceed",
+            re.IGNORECASE,
+        ),
+        DiagnosticFinding(
+            code="TRITON_UB_OVERFLOW",
+            severity="fatal",
+            summary="Triton-Ascend kernel exceeded physical Unified Buffer capacity (192 KB on dav-c220).",
+            root_cause=(
+                "BLOCK_K / BLOCK_M / num_stages kept too many simultaneous FP16/FP32 vector tensors live "
+                "in UB (or extract_slice doubled live temporaries) for wide K (e.g. K >= 8192)."
+            ),
+            recommended_patch=(
+                "Loop/tile along K with BLOCK_K <= 2048 (or 1024 for FP32 accumulators), drop unnecessary "
+                "extract_slice copies, set num_stages=1 or 2, and load x1/x2 directly by pointer offset."
+            ),
+        ),
+    ),
+    (
         re.compile(r"UB.*overflow|exceed.*unified buffer|out of UB|UB memory.*not enough", re.IGNORECASE),
         DiagnosticFinding(
             code="UB_OVERFLOW",
@@ -79,6 +98,61 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
             recommended_patch=(
                 "Tile along K (e.g., CHUNK=1024 or 2048 elements) or reduce active FP32 scratch buffers "
                 "so total UB stays <= 184 KB."
+            ),
+        ),
+    ),
+    (
+        re.compile(r"CompilationError|Failed to compile.*triton|triton\.runtime\.errors", re.IGNORECASE),
+        DiagnosticFinding(
+            code="TRITON_COMPILATION_ERROR",
+            severity="fatal",
+            summary="Triton-Ascend compiler failed to lower kernel IR to CANN/BiSheng.",
+            root_cause="Unsupported Triton op/dtype lowering or invalid constexpr shape/stride signature.",
+            recommended_patch=(
+                "Replace unsupported ops with explicit tl.load/tl.store + FP32 math, keep block sizes power-of-2 "
+                "or 16-aligned, and guard NPU-specific extension calls behind capability checks."
+            ),
+        ),
+    ),
+    (
+        re.compile(r"EZ9999|507035|aclrtLaunchKernel.*failed|RuntimeError:.*NPU error", re.IGNORECASE),
+        DiagnosticFinding(
+            code="CANN_RUNTIME_ERROR",
+            severity="fatal",
+            summary="CANN runtime / AICore execution fault (EZ9999 / 507035 / launch failure).",
+            root_cause="Out-of-bounds global memory address, misaligned pointer/stride, or illegal core grid.",
+            recommended_patch=(
+                "Verify tl.load/tl.store masks on tail tiles, enforce 16-element/32B alignment, and verify "
+                "grid dimensions respect hardware AIC/AIV core limits."
+            ),
+        ),
+    ),
+    (
+        re.compile(r"group_list.*mismatch|sentinel.*not written|stride-2.*fail", re.IGNORECASE),
+        DiagnosticFinding(
+            code="GROUP_LIST_STRIDE_MISMATCH",
+            severity="correctness",
+            summary="MoE group_list boundary or sentinel indexing mismatch (stride-2 / empty group).",
+            root_cause="Kernel assumed contiguous stride-1 group offsets instead of honoring stride/sentinel pairs.",
+            recommended_patch=(
+                "Index group_list with explicit stride parameter and write sentinel/zero-token rows cleanly "
+                "without skipping empty groups."
+            ),
+        ),
+    ),
+    (
+        re.compile(
+            r"zero[- ]scale\s*(?:fail|error|nan|inf|violation)|scale\s*==\s*0\.0|inf in quant|q_diff\s*(?:!=|>)\s*0|q_diff\s*=\s*[1-9]\d*",
+            re.IGNORECASE,
+        ),
+        DiagnosticFinding(
+            code="QUANT_SCALE_OR_BITEXACT_FAIL",
+            severity="correctness",
+            summary="Dynamic quantization produced zero-scale NaN/Inf or non-zero q_diff vs reference.",
+            root_cause="All-zero activation row divided by 0.0, or reciprocal rounding diverged from FP32 spec.",
+            recommended_patch=(
+                "Add explicit zero-scale guard (tl.where(row_max == 0.0, 1.0, row_max / 127.0)), compute "
+                "absmax/scale in FP32, and validate q_diff == 0 across zero-row and random inputs."
             ),
         ),
     ),
@@ -124,11 +198,11 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
             summary="NaN observed in kernel output.",
             root_cause=(
                 "Often caused by launching a custom stream kernel before torch.npu.synchronize() completes "
-                "default-stream random tensor initialization, or missing MTE3_S fence before SyncAll<true>()."
+                "default-stream random tensor initialization, missing zero-scale guard, or missing MTE3_S fence."
             ),
             recommended_patch=(
                 "Call torch.npu.synchronize() after allocating/initializing inputs before custom-stream launch, "
-                "and insert SetFlag/WaitFlag<MTE3_S> before SyncAll<true>() in MIX kernels."
+                "guard division by zero in FP32, and insert SetFlag/WaitFlag<MTE3_S> before SyncAll<true>()."
             ),
         ),
     ),
@@ -161,7 +235,7 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
 
 
 def diagnose_failure(log_text: str) -> DiagnosticReport:
-    """Analyze compiler, CANN runtime, or verifier failure output into structured patch guidance."""
+    """Analyze compiler, CANN runtime, Triton-Ascend, or verifier failure output into structured patch guidance."""
     findings: list[DiagnosticFinding] = []
     seen_codes: set[str] = set()
     for pattern, template in _ERROR_RULES:

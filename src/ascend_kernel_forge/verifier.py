@@ -39,6 +39,20 @@ class ShapeBenchRow:
 
 
 @dataclass
+class SingleOpBenchRow:
+    regime: str  # "L2-HOT" | "L2-COLD"
+    shape_label: str
+    baseline_us: float
+    candidate_us: float
+    max_abs_err: float
+    q_diff: int = 0
+
+    @property
+    def speedup(self) -> float:
+        return self.baseline_us / self.candidate_us if self.candidate_us > 0 else 0.0
+
+
+@dataclass
 class AntiCheatPolicy:
     max_abs_err: float = 2e-2
     require_mutated_replays: bool = True
@@ -47,6 +61,20 @@ class AntiCheatPolicy:
     require_aclnn_out: bool = True
     require_aclnn_nz: bool = True
     require_l2_cold: bool = True
+    forbid_nan: bool = True
+
+
+@dataclass
+class SingleOpAntiCheatPolicy:
+    """Strict anti-cheat policy for Triton-Ascend / Ascend C single-operator benchmarks (e.g. swiglu_quant)."""
+
+    max_abs_err: float = 1e-2
+    max_q_diff: int = 0
+    require_mutated_replays: bool = True
+    require_zero_row_guard: bool = True
+    require_wide_k_edge_case: bool = True
+    require_l2_cold: bool = True
+    min_shapes: int = 3
     forbid_nan: bool = True
 
 
@@ -61,29 +89,46 @@ class VerificationReport:
     nz_baseline_enabled: bool
     microprobes_us: dict[str, float] = field(default_factory=dict)
     rows: list[ShapeBenchRow] = field(default_factory=list)
+    single_op_rows: list[SingleOpBenchRow] = field(default_factory=list)
+    zero_row_verified: bool = False
+    max_observed_q_diff: int = 0
     violations: list[str] = field(default_factory=list)
 
     def summarize(self, regime: str = "L2-COLD") -> dict[str, float | int]:
         sub = [r for r in self.rows if r.regime == regime]
-        if not sub:
+        if sub:
+            win_out = sum(1 for r in sub if r.pdl_us < r.aclnn_out_us)
+            win_nz = sum(1 for r in sub if r.aclnn_nz_us is not None and r.pdl_us < r.aclnn_nz_us)
+            win_ser = sum(1 for r in sub if r.pdl_us < r.serial_us)
+            win_mix = sum(1 for r in sub if r.pdl_us < r.mix_us)
+            gm_out = math.exp(sum(math.log(r.aclnn_out_us / r.pdl_us) for r in sub) / len(sub))
+            nz_rows = [r for r in sub if r.aclnn_nz_us is not None]
+            gm_nz = math.exp(sum(math.log(r.aclnn_nz_us / r.pdl_us) for r in nz_rows) / len(nz_rows)) if nz_rows else 0.0
+            gm_ser = math.exp(sum(math.log(r.serial_us / r.pdl_us) for r in sub) / len(sub))
+            return {
+                "count": len(sub),
+                "pdl_wins_vs_aclnn_out": win_out,
+                "pdl_wins_vs_aclnn_nz": win_nz,
+                "pdl_wins_vs_serial": win_ser,
+                "pdl_wins_vs_mix": win_mix,
+                "geomean_speedup_vs_aclnn_out": round(gm_out, 4),
+                "geomean_speedup_vs_aclnn_nz": round(gm_nz, 4),
+                "geomean_pure_overlap_vs_serial": round(gm_ser, 4),
+            }
+
+        sop = [r for r in self.single_op_rows if r.regime == regime]
+        if not sop:
             return {"count": 0}
-        win_out = sum(1 for r in sub if r.pdl_us < r.aclnn_out_us)
-        win_nz = sum(1 for r in sub if r.aclnn_nz_us is not None and r.pdl_us < r.aclnn_nz_us)
-        win_ser = sum(1 for r in sub if r.pdl_us < r.serial_us)
-        win_mix = sum(1 for r in sub if r.pdl_us < r.mix_us)
-        gm_out = math.exp(sum(math.log(r.aclnn_out_us / r.pdl_us) for r in sub) / len(sub))
-        nz_rows = [r for r in sub if r.aclnn_nz_us is not None]
-        gm_nz = math.exp(sum(math.log(r.aclnn_nz_us / r.pdl_us) for r in nz_rows) / len(nz_rows)) if nz_rows else 0.0
-        gm_ser = math.exp(sum(math.log(r.serial_us / r.pdl_us) for r in sub) / len(sub))
+        wins = sum(1 for r in sop if r.candidate_us < r.baseline_us)
+        gm_sp = math.exp(sum(math.log(r.baseline_us / r.candidate_us) for r in sop) / len(sop))
+        min_sp = min(r.speedup for r in sop)
+        max_sp = max(r.speedup for r in sop)
         return {
-            "count": len(sub),
-            "pdl_wins_vs_aclnn_out": win_out,
-            "pdl_wins_vs_aclnn_nz": win_nz,
-            "pdl_wins_vs_serial": win_ser,
-            "pdl_wins_vs_mix": win_mix,
-            "geomean_speedup_vs_aclnn_out": round(gm_out, 4),
-            "geomean_speedup_vs_aclnn_nz": round(gm_nz, 4),
-            "geomean_pure_overlap_vs_serial": round(gm_ser, 4),
+            "count": len(sop),
+            "wins_vs_baseline": wins,
+            "geomean_speedup_vs_baseline": round(gm_sp, 4),
+            "min_speedup_vs_baseline": round(min_sp, 4),
+            "max_speedup_vs_baseline": round(max_sp, 4),
         }
 
 
@@ -95,16 +140,25 @@ _ROW_RE = re.compile(
     r"^\(\s*(\d+),\s*(\d+),\s*(\d+)\)\s*\|\s*([0-9.]+)\s*\|\s*([0-9.]+)\s*\|\s*([0-9.]+|N/A)\s*\|\s*"
     r"([0-9.]+)\s*\|\s*([0-9.]+)\s*\|\s*([0-9.]+)\s*\|\s*([0-9.]+)\s*\|\s*([0-9.]+)"
 )
+_SINGLE_OP_ROW_RE = re.compile(
+    r"^\s*OP_BENCH\s+(L2-HOT|L2-COLD)\s+shape=([^\s|]+)\s*\|\s*baseline_us=([0-9.]+)\s*\|\s*"
+    r"candidate_us=([0-9.]+)\s*\|\s*max_abs_err=([0-9.eE+-]+)(?:\s*\|\s*q_diff=(\d+))?"
+)
+_WIDE_K_RE = re.compile(r"(?:K\s*=\s*|,\s*)(?:5120|7168|8192|12288|16384)\b")
 
 
 def parse_benchmark_log(log_text: str) -> VerificationReport:
     """Parse a verbatim AscendKernelForge / run_bench.py log."""
     probes: dict[str, float] = {}
     rows: list[ShapeBenchRow] = []
+    single_op_rows: list[SingleOpBenchRow] = []
     corr_shapes: list[tuple[int, int, int]] = []
     max_err = 0.0
+    max_q_diff = 0
     mutated_ok = False
     nz_ok = False
+    zero_row_ok = False
+    wide_k_ok = False
     regime = "NONE"
 
     for line in log_text.splitlines():
@@ -112,10 +166,12 @@ def parse_benchmark_log(log_text: str) -> VerificationReport:
             regime = "L2-HOT"
         elif "L2-COLD" in line and "===" in line:
             regime = "L2-COLD"
-        if "mutated ACLGraph replays" in line and "PASS" in line:
+        if ("mutated ACLGraph replays" in line or "mutated replays" in line) and "PASS" in line:
             mutated_ok = True
         if "FRACTAL_NZ" in line and "enabled: True" in line:
             nz_ok = True
+        if ("zero-row" in line.lower() or "zero_row" in line.lower()) and "PASS" in line:
+            zero_row_ok = True
 
         pm = _PROBE_RE.match(line)
         if pm:
@@ -128,6 +184,30 @@ def parse_benchmark_log(log_text: str) -> VerificationReport:
             corr_shapes.append((m, n, k))
             for g in (4, 5, 6):
                 max_err = max(max_err, float(cm.group(g)))
+            continue
+
+        sm = _SINGLE_OP_ROW_RE.match(line)
+        if sm:
+            r_regime = sm.group(1)
+            shape_lbl = sm.group(2)
+            base_us = float(sm.group(3))
+            cand_us = float(sm.group(4))
+            err_val = float(sm.group(5))
+            q_diff = int(sm.group(6)) if sm.group(6) is not None else 0
+            max_err = max(max_err, err_val)
+            max_q_diff = max(max_q_diff, q_diff)
+            if _WIDE_K_RE.search(shape_lbl):
+                wide_k_ok = True
+            single_op_rows.append(
+                SingleOpBenchRow(
+                    regime=r_regime,
+                    shape_label=shape_lbl,
+                    baseline_us=base_us,
+                    candidate_us=cand_us,
+                    max_abs_err=err_val,
+                    q_diff=q_diff,
+                )
+            )
             continue
 
         if regime in ("L2-HOT", "L2-COLD"):
@@ -149,21 +229,25 @@ def parse_benchmark_log(log_text: str) -> VerificationReport:
                     )
                 )
 
+    corr_count = len(corr_shapes) if corr_shapes else len(single_op_rows)
     return VerificationReport(
         passed_anti_cheat=True,
-        correctness_shapes=len(corr_shapes),
+        correctness_shapes=corr_count,
         max_observed_abs_err=max_err,
         mutated_replays_verified=mutated_ok,
         n_lt_320_verified=any(n < 320 for _, n, _ in corr_shapes),
-        k_gt_4096_verified=any(k > 4096 for _, _, k in corr_shapes),
+        k_gt_4096_verified=any(k > 4096 for _, _, k in corr_shapes) or wide_k_ok,
         nz_baseline_enabled=nz_ok,
         microprobes_us=probes,
         rows=rows,
+        single_op_rows=single_op_rows,
+        zero_row_verified=zero_row_ok,
+        max_observed_q_diff=max_q_diff,
     )
 
 
 def verify_benchmark_log(log_text: str, policy: AntiCheatPolicy | None = None) -> VerificationReport:
-    """Parse log and enforce strict anti-cheat gates."""
+    """Parse GEMM+PDL log and enforce strict anti-cheat gates."""
     pol = policy or AntiCheatPolicy()
     rep = parse_benchmark_log(log_text)
     violations: list[str] = []
@@ -186,6 +270,36 @@ def verify_benchmark_log(log_text: str, policy: AntiCheatPolicy | None = None) -
         violations.append("FRACTAL_NZ (format=29) aclnnNZ baseline was not verified/enabled.")
     if pol.require_aclnn_out and not rep.rows:
         violations.append("Missing pre-allocated aclnnOut benchmark rows.")
+
+    rep.violations = violations
+    rep.passed_anti_cheat = len(violations) == 0
+    return rep
+
+
+def verify_single_op_log(log_text: str, policy: SingleOpAntiCheatPolicy | None = None) -> VerificationReport:
+    """Parse single-operator (e.g. Triton-Ascend swiglu_quant) log and enforce strict anti-cheat gates."""
+    pol = policy or SingleOpAntiCheatPolicy()
+    rep = parse_benchmark_log(log_text)
+    violations: list[str] = []
+
+    if pol.forbid_nan and re.search(r"\berr=nan\b|\bnan\b|\binf\b", log_text, re.IGNORECASE):
+        violations.append("Log contains NaN/Inf values.")
+    if len(rep.single_op_rows) < pol.min_shapes:
+        violations.append(
+            f"Only {len(rep.single_op_rows)} OP_BENCH rows parsed (minimum {pol.min_shapes} shapes required)."
+        )
+    if rep.max_observed_abs_err > pol.max_abs_err:
+        violations.append(f"max_abs_err={rep.max_observed_abs_err:.2e} exceeds threshold {pol.max_abs_err:.2e}.")
+    if rep.max_observed_q_diff > pol.max_q_diff:
+        violations.append(f"max_q_diff={rep.max_observed_q_diff} exceeds threshold {pol.max_q_diff}.")
+    if pol.require_mutated_replays and not rep.mutated_replays_verified:
+        violations.append("Missing mutated-input reused-address replay verification.")
+    if pol.require_zero_row_guard and not rep.zero_row_verified:
+        violations.append("Missing all-zero row zero-scale guard PASS verification.")
+    if pol.require_wide_k_edge_case and not rep.k_gt_4096_verified:
+        violations.append("Missing wide-K (>4096, e.g. K=8192/12288) UB-safe shape verification.")
+    if pol.require_l2_cold and not any(r.regime == "L2-COLD" for r in rep.single_op_rows):
+        violations.append("Missing L2-COLD distinct-buffer benchmark rows.")
 
     rep.violations = violations
     rep.passed_anti_cheat = len(violations) == 0

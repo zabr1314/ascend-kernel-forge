@@ -1,9 +1,10 @@
-"""Hardware Silicon Knowledge Base & Static SRAM / Wave-Balance Validator."""
+"""Hardware Silicon Knowledge Base & Static SRAM / Wave-Balance / Kernel Lint Validator."""
 from __future__ import annotations
 
 import json
 import math
 import pathlib
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +32,19 @@ KB_ALIASES = {
 class HardwareKB:
     arch_id: str
     raw: dict[str, Any]
+
+    @property
+    def is_live_verified(self) -> bool:
+        ver = self.raw.get("verified_on", {})
+        if "live_silicon_verified" in ver:
+            return bool(ver["live_silicon_verified"])
+        return bool(ver.get("soc"))
+
+    @property
+    def verification_status(self) -> str:
+        if "verification_status" in self.raw:
+            return str(self.raw["verification_status"])
+        return "LIVE_SILICON_VERIFIED" if self.is_live_verified else "EXPERIMENTAL_UNVERIFIED"
 
     @property
     def aic_cores(self) -> int:
@@ -67,14 +81,20 @@ class HardwareKB:
     def format_prompt_constraints(self) -> str:
         lines = [
             f"Target Ascend Architecture: {self.arch_id} ({', '.join(self.raw.get('soc_examples', []))})",
-            (
-                f"Topology: {self.aic_cores} AIC + {self.aiv_cores} AIV | "
-                f"SRAM: L1={self.l1_bytes // 1024}KB, UB={self.ub_bytes // 1024}KB, "
-                f"L0A_bank={self.l0a_bank_bytes // 1024}KB, L0B_bank={self.l0b_bank_bytes // 1024}KB, "
-                f"L0C={self.l0c_bytes // 1024}KB"
-            ),
-            "Mandatory Hardware Invariants:",
+            f"Verification Status: {self.verification_status}",
         ]
+        if not self.is_live_verified:
+            lines.append(
+                "[EXPERIMENTAL — NOT LIVE-SILICON VERIFIED; PUBLIC-SOURCE ESTIMATE ONLY] "
+                "Do NOT treat SRAM capacities or core counts below as confirmed hardware specs."
+            )
+        lines.append(
+            f"Topology: {self.aic_cores} AIC + {self.aiv_cores} AIV | "
+            f"SRAM: L1={self.l1_bytes // 1024}KB, UB={self.ub_bytes // 1024}KB, "
+            f"L0A_bank={self.l0a_bank_bytes // 1024}KB, L0B_bank={self.l0b_bank_bytes // 1024}KB, "
+            f"L0C={self.l0c_bytes // 1024}KB"
+        )
+        lines.append("Mandatory Hardware Invariants:")
         for inv in self.invariants:
             lines.append(f"  - [{inv['severity'].upper()}] {inv['id']}: {inv['rule']}")
         probes = self.raw.get("measured_microprobes_us", {})
@@ -97,6 +117,15 @@ class SRAMCheckResult:
     max_core_n_cols: int
     min_core_n_cols: int
     n_wave_imbalance_ratio: float
+    errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class StaticKernelLintResult:
+    ok: bool
+    backend: str
+    estimated_ub_bytes: int | None
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -130,9 +159,15 @@ def check_gemm_tile(
     acc_bytes: int = 4,
     l0_slot_stride_bytes: int = 32768,
 ) -> SRAMCheckResult:
-    """Statically validate an Ascend Cube GEMM tile config against real silicon SRAM & bank rules."""
+    """Statically validate an Ascend Cube GEMM tile config against silicon SRAM & bank rules."""
     errors: list[str] = []
     warnings: list[str] = []
+
+    if not kb.is_live_verified:
+        warnings.append(
+            f"{kb.arch_id} is an experimental public-source profile (live_silicon_verified=false); "
+            "re-verify SRAM limits on real hardware."
+        )
 
     if BM <= 0 or BM % 16 != 0:
         errors.append(f"BM={BM} must be a positive multiple of 16.")
@@ -172,7 +207,6 @@ def check_gemm_tile(
     if l0c_used > kb.l0c_bytes:
         errors.append(f"L0C overflow: {l0c_used // 1024}KB > {kb.l0c_bytes // 1024}KB.")
 
-    # Fractal-aligned N partitioning across AIC cores
     total_fracts = N // 16
     base_f = total_fracts // kb.aic_cores
     rem_f = total_fracts % kb.aic_cores
@@ -180,7 +214,6 @@ def check_gemm_tile(
     min_n = base_f * 16
     if max_n > BN_CAP:
         waves_max = math.ceil(max_n / BN_CAP)
-        waves_min = math.ceil(min_n / BN_CAP) if min_n > 0 else 0
         if waves_max > 1:
             warnings.append(
                 f"Max core assigns {max_n} cols > BN_CAP={BN_CAP} ({waves_max} N-tiles/core); "
@@ -233,3 +266,83 @@ def check_ub_usage(
             f"UB exceeds safe margin ({usable // 1024}KB with {reserve_bytes // 1024}KB reserve): {total // 1024}KB."
         )
     return (len(errs) == 0, total, kb.ub_bytes, errs)
+
+
+def static_lint_kernel_source(
+    kb: HardwareKB,
+    code: str,
+    *,
+    backend: str = "triton-ascend",
+    tile_spec: dict[str, Any] | None = None,
+    require_zero_scale_guard: bool = False,
+) -> StaticKernelLintResult:
+    """Pre-compile static safety gate for generated Triton-Ascend or Ascend C kernel code."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    est_ub: int | None = None
+    spec = tile_spec or {}
+
+    if not code or not code.strip():
+        errors.append("Generated kernel source is empty.")
+        return StaticKernelLintResult(False, backend, None, errors, warnings)
+
+    if backend == "triton-ascend":
+        if "@triton.jit" not in code:
+            errors.append("Triton-Ascend candidate must define at least one @triton.jit kernel.")
+        block_k = int(spec.get("BLOCK_K", spec.get("BK_L1", 0)) or 0)
+        block_m = int(spec.get("BLOCK_M", spec.get("BM", 1)) or 1)
+        stages = max(1, int(spec.get("num_stages", spec.get("L1B_STAGES", 1)) or 1))
+        # Approximate FP16+FP32 working footprint per SwiGLU/Norm-Quant tile in UB
+        # gate (fp16) + up (fp16) + act (fp32) + scratch (fp32) * stages => ~12..16B/elem
+        if block_k > 0:
+            elem_factor = int(spec.get("ub_bytes_per_elem", 14))
+            est_ub = block_m * block_k * elem_factor * min(stages, 2)
+            usable = kb.ub_bytes - 8192
+            if est_ub > kb.ub_bytes:
+                errors.append(
+                    f"Triton UB overflow risk on {kb.arch_id}: estimated {est_ub // 1024}KB "
+                    f"(BLOCK_M={block_m}, BLOCK_K={block_k}, stages={stages}) > {kb.ub_bytes // 1024}KB physical UB."
+                )
+            elif est_ub > usable:
+                warnings.append(
+                    f"Triton UB near limit on {kb.arch_id}: estimated {est_ub // 1024}KB > safe {usable // 1024}KB."
+                )
+        if require_zero_scale_guard:
+            has_guard = bool(
+                re.search(r"tl\.where\s*\([^)]*(?:==|<=|>|!=)\s*0|safe_scale|1e-?12|max_abs\s*>\s*0|clamp|maximum\s*\(", code)
+            )
+            if not has_guard:
+                errors.append(
+                    "Missing explicit zero-scale guard (e.g., tl.where(abs_max == 0.0, 1.0, abs_max)) "
+                    "for dynamic quantization kernel (causes NaN/Inf on all-zero rows)."
+                )
+        if "extract_slice" in code and block_k >= 4096:
+            warnings.append("Using extract_slice with wide BLOCK_K >= 4096 often inflates UB pressure on dav-c220.")
+
+    elif backend == "ascend-c":
+        if "KERNEL_TYPE_AIV_ONLY" in code and re.search(r"SyncAll\s*<\s*true\s*>\s*\(\s*\)", code):
+            errors.append(
+                "Forbidden zero-arg SyncAll<true>() inside KERNEL_TYPE_AIV_ONLY (hangs indefinitely on dav-c220)."
+            )
+        if "KERNEL_TYPE_AIV_ONLY" in code and "KERNEL_TYPE_AIC_ONLY" in code:
+            errors.append("Multiple KERNEL_TASK_TYPE definitions in one translation unit (split AIV/AIC/MIX files).")
+        stride_m = re.search(r"L0_SLOT_STRIDE_BYTES\s*=\s*(\d+)", code)
+        if stride_m:
+            stride = int(stride_m.group(1))
+            if stride < kb.l0a_bank_bytes:
+                errors.append(
+                    f"L0_SLOT_STRIDE_BYTES={stride} < {kb.l0a_bank_bytes}B dual-bank spacing "
+                    "(triggers error 507015 on dav-c220)."
+                )
+        if "CrossCoreSetFlag<0x0" in code and "AIV" in code:
+            warnings.append("Verify CrossCoreSetFlag mode: AIV->AIC in MIX requires mode <0x2>, not <0x0>.")
+    else:
+        errors.append(f"Unsupported backend '{backend}'. Expected 'triton-ascend' or 'ascend-c'.")
+
+    return StaticKernelLintResult(
+        ok=len(errors) == 0,
+        backend=backend,
+        estimated_ub_bytes=est_ub,
+        errors=errors,
+        warnings=warnings,
+    )

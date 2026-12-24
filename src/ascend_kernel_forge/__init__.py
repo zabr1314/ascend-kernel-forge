@@ -1,24 +1,82 @@
-"""AscendKernelForge: Autonomous hardware-in-the-loop Ascend C / Triton kernel evolution engine."""
+"""AscendKernelForge: Air-gapped hardware-in-the-loop Ascend C / Triton kernel evolution engine."""
 
-from .diagnoser import DiagnosticReport, diagnose_failure, diagnose_timeline
-from .evolver import EvolutionConfig, EvolutionEngine, EvolutionResult
-from .kb import HardwareKB, SRAMCheckResult, check_gemm_tile, check_ub_usage, load_kb
-from .verifier import AntiCheatPolicy, VerificationReport, parse_benchmark_log, verify_benchmark_log
+from .diagnoser import DiagnosticFinding, DiagnosticReport, diagnose_failure, diagnose_timeline
+from .evolver import (
+    BUILTIN_OPERATOR_SPECS,
+    CandidateProposal,
+    DOMESTIC_LLM_PRESETS,
+    DockerNPURunner,
+    EvolutionConfig,
+    EvolutionEngine,
+    EvolutionResult,
+    GenerationRecord,
+    HardwareRunner,
+    LLMClient,
+    LocalMockNPURunner,
+    LocalNPURunner,
+    OfflineScriptedLLMClient,
+    OpenAICompatibleLLMClient,
+    OperatorSpec,
+    SSHNPURunner,
+    TileSpec,
+    build_offline_demo_responses,
+    generate_valid_tile_candidates,
+    is_airgap_safe_url,
+)
+from .kb import (
+    HardwareKB,
+    SRAMCheckResult,
+    StaticKernelLintResult,
+    check_gemm_tile,
+    check_ub_usage,
+    load_kb,
+    static_lint_kernel_source,
+)
+from .verifier import (
+    AntiCheatPolicy,
+    SingleOpAntiCheatPolicy,
+    VerificationReport,
+    parse_benchmark_log,
+    verify_benchmark_log,
+    verify_single_op_log,
+)
 
 __all__ = [
     "AntiCheatPolicy",
+    "BUILTIN_OPERATOR_SPECS",
+    "CandidateProposal",
+    "DOMESTIC_LLM_PRESETS",
+    "DiagnosticFinding",
     "DiagnosticReport",
+    "DockerNPURunner",
     "EvolutionConfig",
     "EvolutionEngine",
     "EvolutionResult",
+    "GenerationRecord",
     "HardwareKB",
+    "HardwareRunner",
+    "LLMClient",
+    "LocalMockNPURunner",
+    "LocalNPURunner",
+    "OfflineScriptedLLMClient",
+    "OpenAICompatibleLLMClient",
+    "OperatorSpec",
     "SRAMCheckResult",
+    "SSHNPURunner",
+    "SingleOpAntiCheatPolicy",
+    "StaticKernelLintResult",
+    "TileSpec",
     "VerificationReport",
+    "build_offline_demo_responses",
     "check_gemm_tile",
     "check_ub_usage",
     "diagnose_failure",
     "diagnose_timeline",
+    "generate_valid_tile_candidates",
+    "is_airgap_safe_url",
     "load_kb",
     "parse_benchmark_log",
+    "static_lint_kernel_source",
     "verify_benchmark_log",
+    "verify_single_op_log",
 ]
