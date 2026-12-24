@@ -510,6 +510,7 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         "zabr1314/openkda-multi-backend",
         "evidence/metax_c550_ledger.jsonl",
         "docs/ANTI_CHEAT_GAUNTLET.md",
+        "docs/THREAT_MODEL.md",
         "flagos-ai/FlagGems/pull/12946",
         "vllm-project/vllm-ascend/issues/27461#issuecomment-8023164679",
         "vllm-project/vllm-ascend/issues/27461#issuecomment-8028798832",

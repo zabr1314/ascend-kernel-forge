@@ -16,7 +16,7 @@
      - **50× in-place mutated-input replays** at the exact same device pointer address + full input immutability checks;
      - **Boundary edge checks** (all-zero rows, non-zero negative `kv_indices`, odd/unbalanced core tails, `D=256`, `K > 8192`, `N < 320`);
      - **Exact Student-t multi-seed statistics** (`n >= 4` independent seeds, one-sided `p < 0.05`, wall-clock parity) for ML training recipes.
-   - **Threat model**: In-process `exec_module` harnesses + AST Critic are designed to catch accidental/naive LLM reward hacking in trusted dev loops; for untrusted code, execute inside rootless `--network=none` containers (`DockerNPURunner`).
+   - **Fail-Closed Subprocess Referee (`v0.7.0`, see [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md))**: Candidate evaluation runs inside `-I` isolated worker subprocesses (`start_new_session=True`, scrubbed secrets, `os.killpg` SIGKILL process-group cleanup, zero-pickle binary IPC, parent-held reference/oracle & HMAC-SHA256 verdict tags, `LLMRedTeamCritic(fail_closed=True)`). For multi-tenant untrusted code, pair with `DockerNPURunner` (`--network=none`, `:ro` mounts).
    - Return only pass/fail, measured timings, structured JSON (`harness_contract: "akf_immutable_harness_v1"`), and raw stderr.
 
 ---

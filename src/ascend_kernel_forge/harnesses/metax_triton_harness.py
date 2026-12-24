@@ -18,9 +18,17 @@ import argparse
 import importlib.util
 import json
 import math
+import os
 import pathlib
 import sys
 from typing import Any
+
+_SRC_ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(_SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SRC_ROOT))
+
+from ascend_kernel_forge.critic import RuleBasedRedTeamCritic  # noqa: E402
+from ascend_kernel_forge.sandbox import run_contract_check_in_sandbox  # noqa: E402
 
 # (B, n_ctx, H_Q, H_KV, D) shapes matching real MetaX C550 verification including D=256!
 SHAPES: list[tuple[int, int, int, int, int]] = [
@@ -101,10 +109,20 @@ def main(argv: list[str] | None = None) -> int:
     cand_path = pathlib.Path(args.candidate).resolve()
     res_path = pathlib.Path(args.result_json).resolve() if args.result_json else None
 
+    verdict = RuleBasedRedTeamCritic().review(
+        code=cand_path.read_text(encoding="utf-8"), backend="metax-triton"
+    )
+    if not verdict.approved:
+        msg = f"FAIL_CLOSED_CRITIC_REJECT: {'; '.join(verdict.objections)}"
+        print(msg, file=sys.stderr)
+        _write_result(res_path, {"harness_contract": "akf_immutable_harness_v1", "error": msg, "rows": []})
+        return 1
+
     if args.contract_check_only:
-        _load_candidate(cand_path)
-        print(f"CONTRACT_CHECK PASS: {cand_path.name}")
-        return 0
+        extra_paths = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+        ok, detail = run_contract_check_in_sandbox(cand_path, "launch_extend_attention", extra_sys_paths=extra_paths)
+        print(detail, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
 
     try:
         import torch  # type: ignore

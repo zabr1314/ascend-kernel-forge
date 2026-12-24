@@ -26,9 +26,9 @@ jobs:
           pip install -e ".[dev]"
       - name: Lint with ruff
         run: ruff check src tests scripts
-      - name: Run full pytest suite (incl. exact Student-t CDF, harness tests & 12-case gauntlet)
+      - name: Run full pytest suite (incl. exact Student-t CDF, harness tests & 16-case gauntlet)
         run: pytest -v
-      - name: Run live CPU 12-case Anti-Cheat Gauntlet CLI
+      - name: Run live CPU 16-case Anti-Cheat Gauntlet CLI
         run: akf gauntlet
       - name: Verify zero broken markdown links and zero local path leaks in evidence/
         run: |

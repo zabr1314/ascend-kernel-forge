@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import pathlib
 import shlex
 import shutil
+import site
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -38,6 +41,7 @@ from .llm import (
     extract_json_object,
     is_airgap_safe_url,
 )
+from .sandbox import build_sanitized_env, generate_referee_secret, kill_process_group
 from .verifier import (
     AntiCheatPolicy,
     MLTrainingAntiCheatPolicy,
@@ -330,7 +334,7 @@ def _timeout_result(timeout_sec: int, exc: subprocess.TimeoutExpired) -> tuple[i
 
 
 class LocalNPURunner:
-    """Executes immutable harness or benchmark script directly on the local host (Ascend NPU, NVIDIA GPU, or CPU)."""
+    """Executes framework harness in a dedicated POSIX process group with secret-scrubbed env & SIGKILL cleanup."""
 
     runner_mode = "local_hardware"
 
@@ -338,19 +342,48 @@ class LocalNPURunner:
         self.python_bin = python_bin
         self.timeout_sec = timeout_sec
 
-    def run(self, workdir: pathlib.Path, script_path: pathlib.Path, soc_version: str) -> tuple[int, str]:
-        try:
-            proc = subprocess.run(
-                [self.python_bin, str(script_path), "--soc", soc_version],
-                cwd=str(workdir),
-                capture_output=True,
-                text=True,
-                timeout=self.timeout_sec,
-                check=False,
+    def _run_pgid(self, cmd: list[str], workdir: pathlib.Path) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory(prefix="akf_run_") as tmpdir:
+            py_paths: list[str] = []
+            if os.environ.get("PYTHONPATH"):
+                py_paths.extend(p for p in os.environ["PYTHONPATH"].split(os.pathsep) if p)
+            resolved_bin = shutil.which(self.python_bin) or self.python_bin
+            try:
+                same_interp = os.path.realpath(resolved_bin) == os.path.realpath(sys.executable)
+            except OSError:
+                same_interp = False
+            if same_interp:
+                user_site = site.getusersitepackages()
+                if user_site and os.path.isdir(user_site) and user_site not in py_paths:
+                    py_paths.append(user_site)
+            extra_env: dict[str, str] = {}
+            if py_paths:
+                extra_env["PYTHONPATH"] = os.pathsep.join(py_paths)
+            env = build_sanitized_env(
+                isolated_tmp=pathlib.Path(tmpdir),
+                include_gpu_runtime=True,
+                extra_env=extra_env,
             )
-            return proc.returncode, proc.stdout + "\n" + proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            return _timeout_result(self.timeout_sec, exc)
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(workdir),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                stdout, stderr = proc.communicate(timeout=self.timeout_sec)
+                return (proc.returncode if proc.returncode is not None else 1), (stdout or "") + "\n" + (stderr or "")
+            except subprocess.TimeoutExpired as exc:
+                kill_process_group(proc)
+                return _timeout_result(self.timeout_sec, exc)
+            finally:
+                kill_process_group(proc)
+
+    def run(self, workdir: pathlib.Path, script_path: pathlib.Path, soc_version: str) -> tuple[int, str]:
+        return self._run_pgid([self.python_bin, str(script_path), "--soc", soc_version], workdir)
 
     def run_harness(
         self,
@@ -359,6 +392,8 @@ class LocalNPURunner:
         result_json_path: pathlib.Path,
         soc_version: str,
         workdir: pathlib.Path,
+        *,
+        hmac_key_file: pathlib.Path | None = None,
     ) -> tuple[int, str]:
         cmd = [
             self.python_bin,
@@ -370,18 +405,9 @@ class LocalNPURunner:
             "--result-json",
             str(result_json_path),
         ]
-        try:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(workdir),
-                capture_output=True,
-                text=True,
-                timeout=self.timeout_sec,
-                check=False,
-            )
-            return proc.returncode, proc.stdout + "\n" + proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            return _timeout_result(self.timeout_sec, exc)
+        if hmac_key_file is not None:
+            cmd.extend(["--hmac-key-file", str(hmac_key_file)])
+        return self._run_pgid(cmd, workdir)
 
 
 class DockerNPURunner:
@@ -1209,15 +1235,34 @@ class EvolutionEngine:
                 result_json_file.unlink()
 
             used_immutable_harness = False
+            run_hmac_key: bytes | None = None
             if self.apply_candidate_fn is not None:
                 script_path = self.apply_candidate_fn(gen, proposal, feedback_prompt, workdir)
                 exit_code, log_text = self.runner.run(workdir, script_path, self.config.soc_version)
             elif hasattr(self.runner, "run_harness"):
                 used_immutable_harness = True
                 harness_path = get_harness_path(spec.name, proposal.backend)
-                exit_code, log_text = self.runner.run_harness(
-                    harness_path, kernel_file, result_json_file, self.config.soc_version, workdir
-                )
+                if spec.verification_profile == "ml_training" and isinstance(self.runner, LocalNPURunner):
+                    run_hmac_key = generate_referee_secret()
+                    with tempfile.TemporaryDirectory(prefix="akf_hmackey_") as key_dir:
+                        key_file = pathlib.Path(key_dir) / "hmac.key"
+                        fd_k = os.open(str(key_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                        try:
+                            os.write(fd_k, run_hmac_key.hex().encode("ascii"))
+                        finally:
+                            os.close(fd_k)
+                        exit_code, log_text = self.runner.run_harness(
+                            harness_path,
+                            kernel_file,
+                            result_json_file,
+                            self.config.soc_version,
+                            workdir,
+                            hmac_key_file=key_file,
+                        )
+                else:
+                    exit_code, log_text = self.runner.run_harness(
+                        harness_path, kernel_file, result_json_file, self.config.soc_version, workdir
+                    )
             else:
                 exit_code, log_text = self.runner.run(workdir, kernel_file, self.config.soc_version)
 
@@ -1233,7 +1278,9 @@ class EvolutionEngine:
             if spec.verification_profile == "ml_training":
                 if result_json_file.exists():
                     structured = json.loads(result_json_file.read_text(encoding="utf-8"))
-                    ver = verify_ml_training_result(structured, self.config.ml_training_policy)
+                    ver = verify_ml_training_result(
+                        structured, self.config.ml_training_policy, hmac_secret=run_hmac_key
+                    )
                 else:
                     ver = VerificationReport(
                         passed_anti_cheat=False,

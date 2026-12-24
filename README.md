@@ -1,4 +1,4 @@
-# KernelForge (`ascend-kernel-forge` v0.6.0)
+# KernelForge (`ascend-kernel-forge` v0.7.0)
 
 [![CI](https://github.com/zabr1314/ascend-kernel-forge/actions/workflows/ci.yml/badge.svg)](https://github.com/zabr1314/ascend-kernel-forge/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](pyproject.toml)
@@ -7,7 +7,7 @@
 
 > **Design Principle (*The Bitter Lesson*):** Keep agent orchestration lightweight and let coding models invent algorithms and tiling schedules freely. Put engineering discipline into two artifacts:
 > 1. **1-page hardware `SKILL.md` notes** + a **5-role review protocol** (`AGENTS.md` + `playbook/`) that copy into **Claude Code, Cursor, Codex, or Antigravity** without requiring the Python CLI;
-> 2. **Framework-owned evaluation harnesses** (`src/ascend_kernel_forge/harnesses/`, ~1.5k LOC across 6 files; optional CLI/KB/verifier/evolver is ~6.7k LOC total) that catch common LLM reward-hacking patterns (`12/12` test cases blocked in [`akf gauntlet`](docs/ANTI_CHEAT_GAUNTLET.md), `0` false positives on the control kernel) via cold-cache flushes, interleaved ABBA device-event timing, 50× mutated-pointer replays, input immutability checks, and exact Student-t multi-seed tests.
+> 2. **Fail-Closed Subprocess Sandbox Referee & Harnesses** (`sandbox.py` + `harnesses/`, ~2.1k LOC; optional CLI/KB/verifier/evolver is ~7.5k LOC total) that isolates untrusted candidates in `-I` worker processes (`start_new_session=True`, scrubbed env, `os.killpg` SIGKILL cleanup, zero-pickle binary IPC, parent-held references & HMAC-SHA256 tags, Fail-Closed Critic) and blocks **`16/16` real exploits in [`akf gauntlet`](docs/ANTI_CHEAT_GAUNTLET.md)** (`0` false positives on the control kernel) — see **[`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)**.
 
 ---
 
@@ -28,9 +28,9 @@
 
 ---
 
-## Run the 12-Case CPU Anti-Cheat Test Suite (< 2s, Zero GPU Required)
+## Run the 16-Exploit CPU Anti-Cheat Gauntlet (~2s, Zero GPU Required)
 
-`akf gauntlet` executes 12 common LLM reward-hacking patterns (**5 live NumPy runtime checks**, **5 static AST/KB checks**, and **2 verifier-policy checks**) plus **1 honest control kernel (`C00`, 0 false positives)** against a naive baseline check and KernelForge's verifier:
+`akf gauntlet` executes **16 real reward-hacking & sandbox-escape payloads** (including live `-I` subprocess `sys.modules` isolation, `os.killpg` orphan grandchild reaping, env-secret scrubbing, Fail-Closed Critic rejection, 50× mutated-pointer replays, and SHA-256 input guards) plus **1 honest control kernel (`C00`, 0 false positives)** inside the isolated worker subprocess:
 
 ```bash
 git clone https://github.com/zabr1314/ascend-kernel-forge.git
@@ -41,7 +41,7 @@ akf gauntlet
 python3 scripts/capture_live_trajectory.py
 ```
 
-See the full breakdown & threat-model scope in **[`docs/ANTI_CHEAT_GAUNTLET.md`](docs/ANTI_CHEAT_GAUNTLET.md)** (committed JSON snapshot: [`evidence/gauntlet_report.json`](evidence/gauntlet_report.json)).
+See **[`docs/ANTI_CHEAT_GAUNTLET.md`](docs/ANTI_CHEAT_GAUNTLET.md)** and **[`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)** (committed JSON snapshot: [`evidence/gauntlet_report.json`](evidence/gauntlet_report.json)).
 
 ---
 
@@ -103,14 +103,14 @@ Starter prompt:
 
 ---
 
-## Optional Air-Gapped Verifier & CLI (`akf` v0.6.0)
+## Optional Air-Gapped Verifier & CLI (`akf` v0.7.0)
 
 For intranet environments that forbid external cloud APIs, `akf` connects to local **Ollama / vLLM / SGLang** endpoints (`airgap_strict=True`: blocks public hosts, `HTTP_PROXY`, and 3xx redirects; strips `<think>` / `reasoning_content`):
 
 ```bash
-pytest -v                      # Full suite (exact Student-t CDF, harness tests, AST bypass guards, 12-case gauntlet)
+pytest -v                      # Full suite (Fail-Closed sandbox, exact Student-t CDF, harness tests, 16-exploit gauntlet)
 akf plugins                    # List all 5 backend plugins (ascend, metax, amd_rocm, nvidia, ml_training)
-akf gauntlet                   # Run live CPU 12-case Anti-Cheat test suite (< 2s)
+akf gauntlet                   # Run live CPU 16-exploit Anti-Cheat Gauntlet (~2s)
 
 # Synthetic CPU harness smoke test (scripted candidates `llm_simulated=true`, real 8-seed Student-t math):
 akf evolve --plugin ml_training --offline-demo --runner local --max-gens 4
@@ -131,7 +131,7 @@ akf evolve --plugin amd_rocm --preset ollama --model qwen3-coder:30b --runner lo
 | **Ascend 910B4 (`kernels/` & `ascend`)** | `192 MB` L2 → `>320 MB` ring | **Live Ascend 910B4 Verified** | 4 Transformer chains on live 910B4 (`CANN 9.2.1`, `NPUGraph` P50) vs `aclnnOut`, `FRACTAL_NZ`, `npu_add_rms_norm_dynamic_quant` (2/17 standalone & large-M MLP losses disclosed). |
 | **`metax` Skill, Ledger & Plugin** | `8 MB` L2 → `32–64 MB` (`4–8×`) | **Live MetaX C550 64GB Verified** | `#514`, `#515`, `fla#2311` + SHA-256-fingerprinted [`evidence/metax_c550_ledger.jsonl`](evidence/metax_c550_ledger.jsonl) (`openkda-multi-backend`). |
 | **`nvidia` Skill & Plugin** | `40–128 MB` L2 → `160 MB` flush | **Live GPU MODE Verified** | Distilled from [`zabr1314/gpumode-ai-kernels`](https://github.com/zabr1314/gpumode-ai-kernels); note 160 MB is 3.2× H100 L2 (raise for 128 MB B200 L2). |
-| **`ml_training` & `akf gauntlet`** | CPU / GPU | **Live CPU Executable in CI** | Exact Student-t (`df=1..30`, `<1e-6` error) synthetic 8-seed smoke test ([`evidence/live_ml_training_trajectory.jsonl`](evidence/live_ml_training_trajectory.jsonl), `llm_simulated=true`) + 12-case test suite ([`evidence/gauntlet_report.json`](evidence/gauntlet_report.json)). |
+| **`ml_training` & `akf gauntlet`** | CPU / GPU | **Live CPU Executable in CI** | Subprocess-isolated oracle (`w_star` held privately in parent) + exact Student-t (`df=1..30`, `<1e-6` error) synthetic 8-seed smoke test ([`evidence/live_ml_training_trajectory.jsonl`](evidence/live_ml_training_trajectory.jsonl), `llm_simulated=true`) + 16-exploit gauntlet ([`evidence/gauntlet_report.json`](evidence/gauntlet_report.json)). |
 | **`amd_rocm` Plugin (`gfx942`)** | `256 MB` L3 → `384 MB` flush | **CPU-Verified · Pending Live ROCm** | Public CDNA 3 specs + Wave64 invariants; harness contract-checked in CI, **not yet run on live MI300X silicon**. |
 | **`hardware_kb/arch35_ascend950.json`** | Unknown (public estimate) | **Experimental (Public Source Only)** | **NOT verified on live Ascend 950 silicon** and NOT derived from NDA docs. Provisional estimates from public `vllm-ascend` source (`Dockerfile.a5` / `op_kernel/arch35/`). |
 

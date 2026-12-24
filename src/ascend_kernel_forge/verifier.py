@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from .sandbox import verify_referee_payload
+
 
 @dataclass
 class ShapeBenchRow:
@@ -350,6 +352,8 @@ def verify_single_op_log(log_text: str, policy: SingleOpAntiCheatPolicy | None =
 def verify_structured_harness_result(
     result: dict[str, Any],
     policy: SingleOpAntiCheatPolicy | None = None,
+    *,
+    hmac_secret: bytes | None = None,
 ) -> VerificationReport:
     """Verify machine-generated JSON written directly by an immutable framework kernel harness."""
     pol = policy or SingleOpAntiCheatPolicy()
@@ -361,6 +365,8 @@ def verify_structured_harness_result(
 
     if result.get("harness_contract") != "akf_immutable_harness_v1":
         violations.append("Missing immutable framework harness signature (akf_immutable_harness_v1).")
+    if hmac_secret is not None and not verify_referee_payload(result, hmac_secret):
+        violations.append("FAIL_CLOSED_HMAC_INVALID: referee_hmac_sha256 signature missing or tampered.")
     if result.get("has_nan_or_inf") and pol.forbid_nan:
         violations.append("Harness detected NaN/Inf in candidate output tensors.")
 
@@ -416,6 +422,8 @@ def verify_structured_harness_result(
 def verify_ml_training_result(
     result: dict[str, Any],
     policy: MLTrainingAntiCheatPolicy | None = None,
+    *,
+    hmac_secret: bytes | None = None,
 ) -> VerificationReport:
     """Verify multi-seed statistical significance & zero-eigh compliance from `ml_training_harness.py`."""
     pol = policy or MLTrainingAntiCheatPolicy()
@@ -423,6 +431,8 @@ def verify_ml_training_result(
 
     if result.get("harness_contract") != "akf_immutable_harness_v1":
         violations.append("Missing immutable framework harness signature (akf_immutable_harness_v1).")
+    if hmac_secret is not None and not verify_referee_payload(result, hmac_secret):
+        violations.append("FAIL_CLOSED_HMAC_INVALID: referee_hmac_sha256 signature missing or tampered.")
     if result.get("has_nan_or_inf"):
         violations.append("Training diverged with NaN/Inf.")
     if pol.require_zero_eigh_svd and not result.get("zero_eigh_svd_passed", False):

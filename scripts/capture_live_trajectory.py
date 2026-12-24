@@ -5,7 +5,7 @@ Runs two live CPU workloads:
   1. Synthetic `ml_training` 8-seed closed-loop smoke test (`LocalNPURunner` + exact
      Student-t `ml_training_harness.py`, scripted candidates `llm_simulated=true`)
      -> `<out-dir>/live_ml_training_trajectory.jsonl`
-  2. 12-case Anti-Cheat test suite (`akf gauntlet`)
+  2. 16-case Anti-Cheat test suite (`akf gauntlet`)
      -> `<out-dir>/gauntlet_report.json`
 
 By default writes into `forge_runs/captured` so running locally does not dirty
@@ -96,12 +96,12 @@ def main(argv: list[str] | None = None) -> int:
         traj_dst.write_text("\n".join(sanitized_lines) + "\n", encoding="utf-8")
         print(f"Captured live 8-seed ML training trajectory -> {traj_dst}")
 
-    # 2. Capture live 12-case Anti-Cheat Gauntlet JSON report
+    # 2. Capture live 16-case Anti-Cheat Gauntlet JSON report
     rep = run_anti_cheat_gauntlet()
     assert rep.all_passed, "Anti-Cheat Gauntlet failed!"
     gauntlet_dst = out_root / "gauntlet_report.json"
     gauntlet_dst.write_text(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"Captured live 12-case Anti-Cheat Gauntlet report -> {gauntlet_dst}")
+    print(f"Captured live {len(rep.exploits)}-case Anti-Cheat Gauntlet report -> {gauntlet_dst}")
     return 0
 
 

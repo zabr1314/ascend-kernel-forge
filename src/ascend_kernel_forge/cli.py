@@ -121,7 +121,7 @@ def cmd_gauntlet(args: argparse.Namespace) -> int:
         print(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
     else:
         print(
-            f"KernelForge Anti-Cheat 12-Exploit Gauntlet (Live CPU Execution)\n"
+            f"KernelForge Anti-Cheat {rep.total_exploits}-Exploit Gauntlet (Live CPU Subprocess Sandbox)\n"
             f"  Naive Evaluator Fooled : {rep.naive_fooled_count}/{rep.total_exploits}\n"
             f"  KernelForge Blocked    : {rep.judge_blocked_count}/{rep.total_exploits}\n"
             f"  Honest Control Kernel  : {'PASS (0 false positives)' if rep.honest_control_passed else 'FAIL'}\n"
@@ -266,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_gnt = sub.add_parser(
         "gauntlet",
-        help="Run the live CPU 12-exploit Anti-Cheat Gauntlet (Naive Evaluator vs KernelForge Thin Judge)",
+        help="Run the live CPU 16-exploit Anti-Cheat Gauntlet (Naive Evaluator vs Fail-Closed Subprocess Referee)",
     )
     p_gnt.add_argument("--json", action="store_true", help="Emit machine-readable JSON report")
     p_gnt.set_defaults(func=cmd_gauntlet)

@@ -1,7 +1,7 @@
 # Role 04: Silicon Judge
 
 ## Mission
-Eliminate guesswork. The Silicon Judge is a **separate, framework-owned evaluation harness** (`src/ascend_kernel_forge/harnesses/*.py`, kept outside the candidate agent's write scope) executed on target silicon (or inside a rootless `--network=none` container) that returns:
+Eliminate guesswork. The Silicon Judge pairs a **Fail-Closed Subprocess Sandbox Referee** (`src/ascend_kernel_forge/sandbox.py` + `docs/THREAT_MODEL.md`: `python -I`, `start_new_session=True`, scrubbed env, `os.killpg` SIGKILL cleanup, zero-pickle binary IPC, parent-only `--result-json` + HMAC-SHA256) with **framework-owned evaluation harnesses** (`src/ascend_kernel_forge/harnesses/*.py`) that return:
 - `PASS` / `FAIL`
 - Structured JSON (`harness_contract: "akf_immutable_harness_v1"`) with measured latencies and accuracy errors
 - Raw compiler (`bisheng` / `triton` / `ptxas`) and runtime stderr/stdout tail for the next Solver iteration.

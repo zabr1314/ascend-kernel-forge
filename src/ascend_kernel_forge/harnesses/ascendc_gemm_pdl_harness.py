@@ -19,6 +19,12 @@ import sys
 import tempfile
 from typing import Any
 
+_SRC_ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(_SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SRC_ROOT))
+
+from ascend_kernel_forge.critic import RuleBasedRedTeamCritic  # noqa: E402
+
 _SOC_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 _DEFAULT_CMAKELISTS = """cmake_minimum_required(VERSION 3.16)
@@ -62,6 +68,13 @@ def main(argv: list[str] | None = None) -> int:
         print(msg, file=sys.stderr)
         _write_result(res_path, {"harness_contract": "akf_immutable_harness_v1", "error": msg, "rows": []})
         return 2
+
+    verdict = RuleBasedRedTeamCritic().review(code=cand.read_text(encoding="utf-8", errors="replace"), backend="ascend-c")
+    if not verdict.approved:
+        msg = f"FAIL_CLOSED_CRITIC_REJECT: {'; '.join(verdict.objections)}"
+        print(msg, file=sys.stderr)
+        _write_result(res_path, {"harness_contract": "akf_immutable_harness_v1", "error": msg, "rows": []})
+        return 1
 
     cmake_bin = shutil.which("cmake")
     if not cmake_bin:
