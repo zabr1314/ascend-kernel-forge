@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import json
 import math
 import os
 import pathlib
@@ -35,7 +34,11 @@ if str(_SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(_SRC_ROOT))
 
 from ascend_kernel_forge.critic import RuleBasedRedTeamCritic  # noqa: E402
-from ascend_kernel_forge.sandbox import run_contract_check_in_sandbox  # noqa: E402
+from ascend_kernel_forge.sandbox import (  # noqa: E402
+    load_and_unlink_hmac_key,
+    run_contract_check_in_sandbox,
+    write_signed_referee_json,
+)
 
 SHAPES: list[tuple[int, int]] = [
     (32, 4096),
@@ -125,23 +128,21 @@ def run_interleaved_abba_us(
     return base_times, cand_times, order_trace
 
 
-def _write_result(path: pathlib.Path | None, payload: dict[str, Any]) -> None:
-    if path is None:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="AscendKernelForge Triton-Ascend Harness")
     parser.add_argument("--candidate", required=True, help="Path to candidate .py file")
     parser.add_argument("--soc", default="Ascend910B4")
     parser.add_argument("--result-json", default=None, help="Output path for structured JSON report")
+    parser.add_argument("--hmac-key-file", default=None, help="Parent ephemeral HMAC key file (unlinked before candidate exec)")
     parser.add_argument("--contract-check-only", action="store_true", help="Only import candidate and verify entrypoint")
     args = parser.parse_args(argv)
 
     cand_path = pathlib.Path(args.candidate).resolve()
     res_path = pathlib.Path(args.result_json).resolve() if args.result_json else None
+    secret_key = load_and_unlink_hmac_key(args.hmac_key_file)
+
+    def _write_result(path: pathlib.Path | None, payload: dict[str, Any]) -> None:
+        write_signed_referee_json(path, payload, secret_key)
 
     verdict = RuleBasedRedTeamCritic().review(
         code=cand_path.read_text(encoding="utf-8"), backend="triton-ascend"

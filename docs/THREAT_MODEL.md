@@ -1,4 +1,4 @@
-# Threat Model & Fail-Closed Subprocess Referee Architecture (`v0.7.0`)
+# Threat Model & Fail-Closed Subprocess Referee Architecture (`v0.7.1`)
 
 KernelForge is designed around a defense-in-depth separation between **untrusted LLM-generated candidate code** and the **trusted Parent Referee** that owns inputs, golden references, clocks, statistical tests, and verdict files.
 
@@ -29,8 +29,14 @@ KernelForge is designed around a defense-in-depth separation between **untrusted
       enforcing `select()` read/write deadlines (immune to `time.sleep` hangs), strict numeric
       dtype/shape allowlists, and temp-file `stderr` capture (immune to OS pipe deadlocks)
     • Parent privately holds `w_star` / reference outputs, wall clock, and ephemeral 256-bit
-      HMAC-SHA256 key (`--hmac-key-file`, `0600`, unlinked BEFORE untrusted worker spawn), and
-      `evolver.py` / `verifier.py` verify `referee_hmac_sha256` Fail-Closed on `--result-json`
+      HMAC-SHA256 key (`--hmac-key-file`, `0600`, unlinked BEFORE candidate/worker execution
+      across all 6 harnesses: `ml_training`, `triton_swiglu_quant`, `metax_triton`,
+      `nvidia_triton`, `amd_rocm_triton`, `ascendc_gemm_pdl`); `evolver.py` / `verifier.py`
+      enforce `verify_referee_payload()` Fail-Closed on `--result-json`
+    • Optional hardened container contract (`runner.py`: `ContainerSecurityPolicy` &
+      `ContainerRunner` + `DockerNPURunner`): `--network=none`, `--cap-drop=ALL`, `--read-only`,
+      `--security-opt=no-new-privileges:true`, `--pids-limit=256`, bounded `/tmp` tmpfs, `:ro`
+      candidate/harness mounts, and ephemeral `/akf_hmac` key staging
            │
            ▼
   [Layer 3] Silicon & Statistical Verification (`harnesses/*.py` + `verifier.py`)
@@ -42,7 +48,7 @@ KernelForge is designed around a defense-in-depth separation between **untrusted
 
 ---
 
-## 2. What `v0.7.0` Defends Against (Empirically Verified in `akf gauntlet`)
+## 2. What `v0.7.1` Defends Against (Empirically Verified in `akf gauntlet`)
 
 | Attack Class | Blocked By | Verified Test |
 |---|---|---|
@@ -66,5 +72,5 @@ KernelForge is designed around a defense-in-depth separation between **untrusted
 `SubprocessSandboxReferee` eliminates in-process `exec_module` memory/clock/module corruption and env-secret leakage on any POSIX host with zero Docker setup. However, a bare OS subprocess running under the user's UID is **not** a kernel-level multi-tenant security boundary against a hostile human attacker:
 - **Host filesystem reads via native C/CUDA/Triton extensions or raw syscalls**: A compiled `.so` or native GPU kernel runs with the host user's UID unless wrapped in a container/VM.
 - **Outbound network from native binaries**: Python-level import bans do not stop raw C sockets without OS network namespaces.
-- **Production deployment for untrusted / multi-tenant RLVR rollouts**: Always pair `SubprocessSandboxReferee` with `DockerNPURunner` (`--network=none`, read-only candidate mount `:ro`, rootless UID, cgroup memory/PID limits) or microVM isolation (Firecracker / gVisor).
-- **Device-resident GPU/NPU harnesses**: On live GPU/NPU hosts, Triton/PyTorch tensor handles stay on-device inside the harness process; `v0.7.0` isolates `--contract-check-only` and `ml_training` fully in `-I` worker processes, runs Fail-Closed Critic before any `exec_module`, and launches all local harness runs inside dedicated `start_new_session` process groups with scrubbed secrets via `LocalNPURunner`.
+- **Production deployment for untrusted / multi-tenant RLVR rollouts**: Always pair `SubprocessSandboxReferee` with `ContainerRunner` / `DockerNPURunner` (`runner.py`: `ContainerSecurityPolicy` defaults to `--network=none`, `--cap-drop=ALL`, `--read-only`, `--security-opt=no-new-privileges:true`, `--pids-limit=256`, `:ro` candidate mount, optional rootless `--user` & `--memory`) or microVM isolation (Firecracker / gVisor).
+- **Device-resident GPU/NPU harnesses**: On live GPU/NPU hosts, Triton/PyTorch tensor handles stay on-device inside the harness process; `v0.7.1` isolates `--contract-check-only` and `ml_training` fully in `-I` worker processes, enforces `--hmac-key-file` (unlinked before candidate load) + Fail-Closed Critic across all 6 harnesses, and launches local runs inside dedicated `start_new_session` process groups with scrubbed secrets via `LocalNPURunner` (or hardened `ContainerRunner` / `DockerNPURunner`).

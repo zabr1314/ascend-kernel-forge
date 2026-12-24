@@ -36,17 +36,20 @@ from .kb import (
     static_lint_kernel_source,
 )
 from .plugins import PLUGIN_REGISTRY, BackendPlugin, get_plugin, list_plugins
+from .runner import ContainerRunner, ContainerSecurityPolicy
 from .sandbox import (
     SandboxExecResult,
     build_sanitized_env,
     generate_referee_secret,
     kill_process_group,
+    load_and_unlink_hmac_key,
     run_contract_check_in_sandbox,
     run_guarded_kernel_subprocess,
     run_isolated_python,
     run_ml_candidate_in_oracle_sandbox,
     sign_referee_payload,
     verify_referee_payload,
+    write_signed_referee_json,
 )
 from .verifier import (
     AntiCheatPolicy,
@@ -65,6 +68,8 @@ __all__ = [
     "BUILTIN_OPERATOR_SPECS",
     "BackendPlugin",
     "CandidateProposal",
+    "ContainerRunner",
+    "ContainerSecurityPolicy",
     "CriticVerdict",
     "DOMESTIC_LLM_PRESETS",
     "DiagnosticFinding",
@@ -108,6 +113,7 @@ __all__ = [
     "is_airgap_safe_url",
     "kill_process_group",
     "list_plugins",
+    "load_and_unlink_hmac_key",
     "load_kb",
     "parse_benchmark_log",
     "run_anti_cheat_gauntlet",
@@ -123,4 +129,5 @@ __all__ = [
     "verify_referee_payload",
     "verify_single_op_log",
     "verify_structured_harness_result",
+    "write_signed_referee_json",
 ]

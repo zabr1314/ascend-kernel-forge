@@ -217,6 +217,77 @@ def test_sandbox_ipc_timeout_stderr_deadlock_and_ml_shape_split_guards(tmp_path:
     assert err_split is not None and "Parameter shape violation" in err_split
 
 
+def test_all_six_harnesses_enforce_hmac_key_file_unlink_and_signed_verdict(tmp_path: pathlib.Path):
+    import json
+    import subprocess
+    import sys
+
+    from ascend_kernel_forge.harnesses import get_harness_path
+    from ascend_kernel_forge.verifier import verify_structured_harness_result
+
+    specs = [
+        ("optimizer_step_efficiency", "pytorch-train", "import os\ndef optimizer_step(p,g,s,l,i): pass\n"),
+        ("swiglu_quant", "triton-ascend", "import os\ndef launch_swiglu_quant(x,o,s): pass\n"),
+        ("extend_attention", "metax-triton", "import os\ndef launch_extend_attention(q,k,v,i,o,s): pass\n"),
+        ("nvidia_rmsnorm", "nvidia-triton", "import os\ndef launch_rmsnorm(x,w,o,e=1e-6): pass\n"),
+        ("amd_rmsnorm", "rocm-triton", "import os\ndef launch_rmsnorm(x,w,o,e=1e-6): pass\n"),
+        ("rmsnorm_linear", "ascend-c", 'int f() { return system("id"); }\n'),
+    ]
+    for op_name, backend, bad_src in specs:
+        key = generate_referee_secret()
+        key_file = tmp_path / f"{op_name}.key"
+        key_file.write_text(key.hex(), encoding="utf-8")
+        ext = ".cpp" if backend == "ascend-c" else ".py"
+        cand = tmp_path / f"{op_name}_bad{ext}"
+        cand.write_text(bad_src, encoding="utf-8")
+        res_json = tmp_path / f"{op_name}_res.json"
+
+        hpath = get_harness_path(op_name, backend)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(hpath),
+                "--candidate",
+                str(cand),
+                "--result-json",
+                str(res_json),
+                "--hmac-key-file",
+                str(key_file),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        # 1. Fail-Closed Critic rejected the malicious candidate
+        assert proc.returncode == 1, f"{op_name}: rc={proc.returncode} stderr={proc.stderr}"
+        # 2. Ephemeral HMAC key file was IMMEDIATELY unlinked before execution!
+        assert not key_file.exists(), f"{op_name}: hmac key file was NOT unlinked!"
+        # 3. Signed result JSON verifies strictly against parent secret and rejects tampering!
+        payload = json.loads(res_json.read_text(encoding="utf-8"))
+        assert verify_referee_payload(payload, key) is True, f"{op_name}: HMAC verification failed"
+        assert verify_referee_payload(dict(payload, error="tampered"), key) is False
+
+    # Confirm verify_structured_harness_result rejects tampered HMAC fail-closed
+    key_s = generate_referee_secret()
+    valid_sop = {
+        "harness_contract": "akf_immutable_harness_v1",
+        "has_nan_or_inf": False,
+        "zero_row_passed": True,
+        "mutated_replays_passed": True,
+        "rows": [
+            {"regime": "L2-COLD", "shape": "(32,4096)", "baseline_us": 20.0, "candidate_us": 10.0, "max_abs_err": 1e-4, "q_diff": 0},
+            {"regime": "L2-COLD", "shape": "(32,6144)", "baseline_us": 30.0, "candidate_us": 15.0, "max_abs_err": 1e-4, "q_diff": 0},
+            {"regime": "L2-COLD", "shape": "(32,8192)", "baseline_us": 40.0, "candidate_us": 20.0, "max_abs_err": 1e-4, "q_diff": 0},
+        ],
+    }
+    valid_sop["referee_hmac_sha256"] = sign_referee_payload(valid_sop, key_s)
+    assert verify_structured_harness_result(valid_sop, hmac_secret=key_s).passed_anti_cheat is True
+    tampered_sop = dict(valid_sop, rows=[dict(valid_sop["rows"][0], candidate_us=0.01), *valid_sop["rows"][1:]])
+    rep_bad = verify_structured_harness_result(tampered_sop, hmac_secret=key_s)
+    assert rep_bad.passed_anti_cheat is False and any("FAIL_CLOSED_HMAC_INVALID" in v for v in rep_bad.violations)
+
+
 def test_kb_comment_stripping_blocks_fake_zero_scale_comment_and_import_alias():
     kb_asc = load_kb("dav-c220")
     comment_cheat = (

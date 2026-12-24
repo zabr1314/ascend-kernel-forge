@@ -469,11 +469,48 @@ def test_real_http_ascend_closed_loop_and_timeout_recovery(tmp_path: pathlib.Pat
 
 
 def test_docker_hardening_ascend_c_and_cli_demo_smoke(tmp_path: pathlib.Path):
+    from ascend_kernel_forge.runner import ContainerRunner, ContainerSecurityPolicy
+
+    key_file = tmp_path / "hmac_dir" / "run.key"
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    key_file.write_text("00" * 32, encoding="utf-8")
+
     runner = DockerNPURunner(image="ascend-cann:9.2.1", device_id=3)
     cand = tmp_path / "cand.py"
     cand.write_text("x = 1\n", encoding="utf-8")
-    cmd = runner.build_harness_command(get_harness_path("swiglu_quant", "triton-ascend"), cand, tmp_path / "out" / "r.json", "Ascend910B4")
-    assert "--network=none" in cmd and "--device=/dev/davinci3" in cmd and any(":/akf_cand:ro" in c for c in cmd)
+    cmd = runner.build_harness_command(
+        get_harness_path("swiglu_quant", "triton-ascend"),
+        cand,
+        tmp_path / "out" / "r.json",
+        "Ascend910B4",
+        hmac_key_file=key_file,
+    )
+    assert "--network=none" in cmd and "--cap-drop=ALL" in cmd and "--read-only" in cmd
+    assert "--security-opt=no-new-privileges:true" in cmd and "--pids-limit=256" in cmd
+    assert "--device=/dev/davinci3" in cmd and f"{cand.resolve()}:/akf_cand/{cand.name}:ro" in cmd
+    assert any(":/akf_hmac:rw" in c for c in cmd) and "--hmac-key-file /akf_hmac/run.key" in cmd[-1]
+
+    # Backend-agnostic ContainerRunner contract across CPU / MetaX / CUDA / ROCm + custom policy
+    pol = ContainerSecurityPolicy(tmpfs_noexec=True, memory_limit="16g", user="1000:1000")
+    for backend_name, expected_dev in (
+        ("cpu", None),
+        ("metax", "--device=/dev/mxcd"),
+        ("cuda", "--gpus"),
+        ("rocm", "--device=/dev/kfd"),
+    ):
+        cr = ContainerRunner(image="akf:test", device_backend=backend_name, security_policy=pol)
+        ccmd = cr.build_harness_command(
+            get_harness_path("extend_attention", "metax-triton"),
+            cand,
+            tmp_path / "out" / f"{backend_name}.json",
+            "TEST_SOC",
+            hmac_key_file=key_file,
+        )
+        assert "--network=none" in ccmd and "--cap-drop=ALL" in ccmd and "--read-only" in ccmd
+        assert "--memory=16g" in ccmd and "--user" in ccmd and "1000:1000" in ccmd
+        assert any("noexec" in c for c in ccmd)
+        if expected_dev:
+            assert expected_dev in ccmd
 
     llm = OfflineScriptedLLMClient(build_offline_demo_responses("rmsnorm_linear"), label="test-rmsnorm")
     cfg = EvolutionConfig(target_arch="dav-c220", max_generations=3, target_shape=(64, 4096, 8192), output_dir=str(tmp_path / "ac"), mode="llm_closed_loop", backend="ascend-c", operator_spec=BUILTIN_OPERATOR_SPECS["rmsnorm_linear"])
@@ -498,14 +535,19 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
     readme = (repo_root / "README.md").read_text(encoding="utf-8")
     for required_proof in (
         "Public Evidence & Upstream Links",
-        "0 merged / 20 open",
+        "0 merged / 26 open",
         "zabr1314/gpumode-ai-kernels",
         "KellerJordan/modded-nanogpt/pull/429",
         "zabr1314/DualPolarMuon",
+        "MetaX-MACA/vLLM-metax/pull/407",
+        "MetaX-MACA/vLLM-metax/pull/408",
         "flagos-ai/FlagGems-sglang/pull/514",
         "flagos-ai/FlagGems-sglang/pull/515",
         "fla-org/flash-linear-attention/pull/2311",
         "tile-ai/tilelang/pull/5428",
+        "tile-ai/TileOPs/pull/3486",
+        "triton-lang/triton-ascend/pull/4053",
+        "vllm-project/vllm-ascend/pull/28332",
         "flagos-ai/FlagMega/pull/42",
         "zabr1314/openkda-multi-backend",
         "evidence/metax_c550_ledger.jsonl",
@@ -519,6 +561,7 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         "gitcode.com/cann/ops-nn/pull/21626",
         "gitcode.com/cann/cannbot-knowledge/pull/420",
         "gitcode.com/cann/cann-bench/pull/599",
+        "gitcode.com/cann/cann-bench/pull/738",
     ):
         assert required_proof in readme, f"Missing proof link in README.md: {required_proof}"
 

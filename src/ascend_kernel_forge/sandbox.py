@@ -164,6 +164,44 @@ def generate_referee_secret() -> bytes:
     return secrets.token_bytes(32)
 
 
+def load_and_unlink_hmac_key(key_file: str | pathlib.Path | None) -> bytes:
+    """Load hex-encoded parent HMAC key and IMMEDIATELY unlink it before untrusted code runs.
+
+    Falls back to a fresh ephemeral 256-bit secret when `key_file` is None (standalone CLI).
+    Fails closed (raises ValueError) if an explicit `key_file` is invalid or < 16 bytes.
+    """
+    if not key_file:
+        return generate_referee_secret()
+    kp = pathlib.Path(key_file)
+    if kp.is_symlink():
+        raise ValueError("Refusing to load or unlink symlinked HMAC key file.")
+    try:
+        raw_hex = kp.read_text(encoding="utf-8").strip()
+        key = bytes.fromhex(raw_hex)
+        if len(key) < 16:
+            raise ValueError(f"Referee HMAC key too short ({len(key)} bytes; minimum 16 required).")
+        return key
+    finally:
+        try:
+            kp.unlink()
+        except OSError:
+            pass
+
+
+def write_signed_referee_json(
+    path: pathlib.Path | None,
+    payload: dict[str, Any],
+    secret_key: bytes,
+) -> None:
+    """Attach `referee_hmac_sha256` to a parent-owned verdict payload and write JSON."""
+    if path is None:
+        return
+    signed = dict(payload)
+    signed["referee_hmac_sha256"] = sign_referee_payload(signed, secret_key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(signed, indent=2), encoding="utf-8")
+
+
 def run_isolated_python(
     worker_code: str,
     *,

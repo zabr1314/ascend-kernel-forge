@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import json
 import math
 import pathlib
 import sys
@@ -32,9 +31,9 @@ if str(_SRC_ROOT) not in sys.path:
 
 from ascend_kernel_forge.critic import RuleBasedRedTeamCritic  # noqa: E402
 from ascend_kernel_forge.sandbox import (  # noqa: E402
-    generate_referee_secret,
+    load_and_unlink_hmac_key,
     run_ml_candidate_in_oracle_sandbox,
-    sign_referee_payload,
+    write_signed_referee_json,
 )
 
 _FORBIDDEN_SPECTRAL = {"eigh", "svd", "svdvals", "eig", "pinv"}
@@ -192,12 +191,7 @@ def optimizer_step(params, grads, state, lr, step_idx):
 
 
 def _write_signed_result(path: pathlib.Path | None, payload: dict[str, Any], secret_key: bytes) -> None:
-    if path is None:
-        return
-    signed = dict(payload)
-    signed["referee_hmac_sha256"] = sign_referee_payload(signed, secret_key)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(signed, indent=2), encoding="utf-8")
+    write_signed_referee_json(path, payload, secret_key)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -214,18 +208,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cand_path = pathlib.Path(args.candidate).resolve()
     res_path = pathlib.Path(args.result_json).resolve() if args.result_json else None
-    if args.hmac_key_file:
-        key_path = pathlib.Path(args.hmac_key_file).resolve()
-        try:
-            secret_key = bytes.fromhex(key_path.read_text(encoding="utf-8").strip())
-        finally:
-            # Unlink key file BEFORE spawning any untrusted `-I` worker subprocess!
-            try:
-                key_path.unlink()
-            except OSError:
-                pass
-    else:
-        secret_key = generate_referee_secret()
+    secret_key = load_and_unlink_hmac_key(args.hmac_key_file)
     code = cand_path.read_text(encoding="utf-8")
 
     # 1. Fail-Closed pre-execution Critic + AST zero-eigh/svd/pinv gate

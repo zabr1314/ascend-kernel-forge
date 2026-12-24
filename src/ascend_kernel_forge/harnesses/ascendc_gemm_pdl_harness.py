@@ -24,6 +24,10 @@ if str(_SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(_SRC_ROOT))
 
 from ascend_kernel_forge.critic import RuleBasedRedTeamCritic  # noqa: E402
+from ascend_kernel_forge.sandbox import (  # noqa: E402
+    load_and_unlink_hmac_key,
+    write_signed_referee_json,
+)
 
 _SOC_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -40,22 +44,20 @@ ascendc_library(akf_candidate SHARED candidate.cpp)
 """
 
 
-def _write_result(path: pathlib.Path | None, payload: dict[str, Any]) -> None:
-    if path is None:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="AscendKernelForge Ascend C Build Harness")
     parser.add_argument("--candidate", required=True, help="Path to candidate .cpp file")
     parser.add_argument("--soc", default="Ascend910B4")
     parser.add_argument("--bench-script", default=None, help="Optional project run_bench.py to execute after build")
     parser.add_argument("--result-json", default=None)
+    parser.add_argument("--hmac-key-file", default=None)
     args = parser.parse_args(argv)
 
     res_path = pathlib.Path(args.result_json).resolve() if args.result_json else None
+    secret_key = load_and_unlink_hmac_key(args.hmac_key_file)
+
+    def _write_result(path: pathlib.Path | None, payload: dict[str, Any]) -> None:
+        write_signed_referee_json(path, payload, secret_key)
     if not _SOC_RE.fullmatch(args.soc):
         msg = f"ValueError: invalid --soc value {args.soc!r} (allowed: [A-Za-z0-9_.-]+)."
         print(msg, file=sys.stderr)
@@ -123,12 +125,20 @@ def main(argv: list[str] | None = None) -> int:
             return bld.returncode
 
         if args.bench_script:
+            bench_raw_json = stage / "bench_raw.json"
             bench_cmd = [sys.executable, str(args.bench_script), "--soc", args.soc, "--lib-dir", str(build_dir)]
             if res_path is not None:
-                bench_cmd.extend(["--result-json", str(res_path)])
+                bench_cmd.extend(["--result-json", str(bench_raw_json)])
             bench = subprocess.run(bench_cmd, capture_output=True, text=True, env=env, check=False)
             sys.stdout.write(bench.stdout)
             sys.stderr.write(bench.stderr)
+            if res_path is not None and bench_raw_json.exists():
+                try:
+                    parsed = json.loads(bench_raw_json.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict):
+                        _write_result(res_path, parsed)
+                except (OSError, json.JSONDecodeError):
+                    pass
             return bench.returncode
 
         _write_result(

@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import pathlib
+import secrets
 import shlex
 import shutil
 import site
@@ -41,6 +42,7 @@ from .llm import (
     extract_json_object,
     is_airgap_safe_url,
 )
+from .runner import ContainerRunner, ContainerSecurityPolicy
 from .sandbox import build_sanitized_env, generate_referee_secret, kill_process_group
 from .verifier import (
     AntiCheatPolicy,
@@ -423,6 +425,7 @@ class DockerNPURunner:
         cann_env: str = "/usr/local/Ascend/ascend-toolkit/set_env.sh",
         driver_mount: str | None = "/usr/local/Ascend/driver",
         ascend_install_info: str | None = "/etc/ascend_install.info",
+        security_policy: ContainerSecurityPolicy | None = None,
         timeout_sec: int = 420,
         docker_bin: str = "docker",
     ):
@@ -431,6 +434,7 @@ class DockerNPURunner:
         self.cann_env = cann_env
         self.driver_mount = driver_mount
         self.ascend_install_info = ascend_install_info
+        self.security_policy = security_policy or ContainerSecurityPolicy()
         self.timeout_sec = timeout_sec
         self.docker_bin = docker_bin
 
@@ -439,7 +443,7 @@ class DockerNPURunner:
             self.docker_bin,
             "run",
             "--rm",
-            "--network=none",
+            *self.security_policy.to_docker_args(),
             f"--device=/dev/davinci{self.device_id}",
             "--device=/dev/davinci_manager",
             "--device=/dev/devmm_svm",
@@ -455,7 +459,7 @@ class DockerNPURunner:
         script_abs = script_path.resolve()
         inner = (
             f"if [ -f {shlex.quote(self.cann_env)} ]; then source {shlex.quote(self.cann_env)}; fi && "
-            f"cd /workspace && PYTHONUNBUFFERED=1 python3 /akf_script/{shlex.quote(script_abs.name)} "
+            f"cd /workspace && HOME=/tmp TMPDIR=/tmp PYTHONUNBUFFERED=1 python3 /akf_script/{shlex.quote(script_abs.name)} "
             f"--soc {shlex.quote(soc_version)}"
         )
         return [
@@ -476,39 +480,76 @@ class DockerNPURunner:
         candidate_path: pathlib.Path,
         result_json_path: pathlib.Path,
         soc_version: str,
+        *,
+        hmac_key_file: pathlib.Path | None = None,
+        container_name: str | None = None,
     ) -> list[str]:
         h_abs = harness_path.resolve()
         c_abs = candidate_path.resolve()
         out_dir = result_json_path.resolve().parent
         out_dir.mkdir(parents=True, exist_ok=True)
+        hmac_flag = ""
+        hmac_mount: list[str] = []
+        if hmac_key_file is not None:
+            k_abs = hmac_key_file.resolve()
+            hmac_mount = ["-v", f"{k_abs.parent}:/akf_hmac:rw"]
+            hmac_flag = f" --hmac-key-file /akf_hmac/{shlex.quote(k_abs.name)}"
+        name_args = ["--name", container_name] if container_name else []
         inner = (
             f"if [ -f {shlex.quote(self.cann_env)} ]; then source {shlex.quote(self.cann_env)}; fi && "
-            f"PYTHONUNBUFFERED=1 python3 /akf_harness/{shlex.quote(h_abs.name)} "
+            f"HOME=/tmp TMPDIR=/tmp TRITON_CACHE_DIR=/tmp/triton_cache PYTHONUNBUFFERED=1 "
+            f"python3 /akf_harness/{shlex.quote(h_abs.name)} "
             f"--candidate /akf_cand/{shlex.quote(c_abs.name)} "
             f"--soc {shlex.quote(soc_version)} "
-            f"--result-json /akf_out/{shlex.quote(result_json_path.name)}"
+            f"--result-json /akf_out/{shlex.quote(result_json_path.name)}{hmac_flag}"
         )
         return [
             *self._base_docker_args(),
+            *name_args,
             "-v",
             f"{h_abs.parent}:/akf_harness:ro",
             "-v",
-            f"{c_abs.parent}:/akf_cand:ro",
+            f"{c_abs}:/akf_cand/{c_abs.name}:ro",
             "-v",
             f"{out_dir}:/akf_out:rw",
+            *hmac_mount,
             self.image,
             "bash",
             "-lc",
             inner,
         ]
 
+    def _run_docker_with_cleanup(self, cmd: list[str], container_name: str | None = None) -> tuple[int, str]:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            stdout, stderr = proc.communicate(timeout=self.timeout_sec)
+            return (proc.returncode if proc.returncode is not None else 1), (stdout or "") + "\n" + (stderr or "")
+        except subprocess.TimeoutExpired as exc:
+            if container_name:
+                try:
+                    subprocess.run(
+                        [self.docker_bin, "rm", "-f", container_name],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                except Exception:
+                    pass
+            kill_process_group(proc)
+            return _timeout_result(self.timeout_sec, exc)
+        finally:
+            kill_process_group(proc)
+
     def run(self, workdir: pathlib.Path, script_path: pathlib.Path, soc_version: str) -> tuple[int, str]:
         cmd = self.build_command(workdir, script_path, soc_version)
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout_sec, check=False)
-            return proc.returncode, proc.stdout + "\n" + proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            return _timeout_result(self.timeout_sec, exc)
+        return self._run_docker_with_cleanup(cmd)
 
     def run_harness(
         self,
@@ -517,13 +558,20 @@ class DockerNPURunner:
         result_json_path: pathlib.Path,
         soc_version: str,
         workdir: pathlib.Path,
+        *,
+        hmac_key_file: pathlib.Path | None = None,
     ) -> tuple[int, str]:
-        cmd = self.build_harness_command(harness_path, candidate_path, result_json_path, soc_version)
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout_sec, check=False)
-            return proc.returncode, proc.stdout + "\n" + proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            return _timeout_result(self.timeout_sec, exc)
+        del workdir
+        cname = f"akf-{secrets.token_hex(6)}"
+        cmd = self.build_harness_command(
+            harness_path,
+            candidate_path,
+            result_json_path,
+            soc_version,
+            hmac_key_file=hmac_key_file,
+            container_name=cname,
+        )
+        return self._run_docker_with_cleanup(cmd, container_name=cname)
 
 
 class SSHNPURunner:
@@ -1242,7 +1290,7 @@ class EvolutionEngine:
             elif hasattr(self.runner, "run_harness"):
                 used_immutable_harness = True
                 harness_path = get_harness_path(spec.name, proposal.backend)
-                if spec.verification_profile == "ml_training" and isinstance(self.runner, LocalNPURunner):
+                if isinstance(self.runner, (LocalNPURunner, DockerNPURunner, ContainerRunner)):
                     run_hmac_key = generate_referee_secret()
                     with tempfile.TemporaryDirectory(prefix="akf_hmackey_") as key_dir:
                         key_file = pathlib.Path(key_dir) / "hmac.key"
@@ -1308,7 +1356,7 @@ class EvolutionEngine:
                 )
                 if result_json_file.exists():
                     structured = json.loads(result_json_file.read_text(encoding="utf-8"))
-                    ver = verify_structured_harness_result(structured, eff_sop)
+                    ver = verify_structured_harness_result(structured, eff_sop, hmac_secret=run_hmac_key)
                 else:
                     ver = VerificationReport(
                         passed_anti_cheat=False,
