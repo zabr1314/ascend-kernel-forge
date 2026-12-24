@@ -1,0 +1,15 @@
+Environment: Ascend910B4, CANN 9.2.1, torch 2.9.0, torch_npu 2.9.0, triton-ascend 3.6.0
+Command: source /usr/local/Ascend/cann-9.2.1/set_env.sh && PYTHONPATH=/tmp/pypkgs:$PYTHONPATH /opt/venv/bin/python /tmp/verify_pr4_largek.py
+
+ZERO_ROW: stock_out_min=0 stock_out_max=0 stock_nonzero=0 | opt_nonzero=0
+Shape | dtype | quant | Stock_us | Opt1P_Exact_us | Opt/Stock | Correctness
+(  2,  128) | bfloat16 |  True |     6.12 |     3.26 |   1.88x | s_err=0.00e+00,q_diff=1
+(  1, 2048) |  float16 |  True |     5.31 |     3.53 |   1.51x | s_err=0.00e+00,q_diff=1
+(384, 2048) | bfloat16 |  True |    21.91 |    17.39 |   1.26x | s_err=9.31e-10,q_diff=1
+(198, 2048) | bfloat16 |  True |    13.66 |    11.81 |   1.16x | s_err=1.86e-09,q_diff=1
+(  9, 2048) | bfloat16 | False |     5.37 |     3.63 |   1.48x | act_err=3.85e-03
+( 64, 5120) |  float16 |  True |    12.69 |    10.88 |   1.17x | s_err=1.86e-09,q_diff=1
+( 65, 7168) | bfloat16 |  True |    14.88 |    12.25 |   1.21x | s_err=1.86e-09,q_diff=1
+( 64, 8192) |  float16 |  True |    15.87 |    12.99 |   1.22x | s_err=9.31e-10,q_diff=1
+(128, 8192) |  float16 |  True |    25.69 |    19.27 |   1.33x | s_err=9.31e-10,q_diff=1
+( 64,12288) |  float16 |  True |   CRASH  |    25.76 |    N/A  | s_err=9.31e-10,q_diff=1 | STK_ERR:

@@ -4,19 +4,25 @@
 
 Generic LLM coding agents fail badly on domestic NPUs for two reasons: (1) they lack bare-metal silicon invariants (L1 512 KB cap, 32 KB physical L0A/L0B banks, Cube `<10` erratum, L2 coherence-directory storms, FFTS+ MIX launch tax), and (2) naive benchmark loops reward-hack (caching outputs, skipping L2-cold rings, ignoring `FRACTAL_NZ` weights).
 
-**AscendKernelForge** solves both by pairing an **evolutionary hardware-in-the-loop engine** (`akf`) with **strict anti-cheat verification** — and proves itself on **two real Transformer production operator chains** on live **Huawei Ascend 910B4 (CANN 9.2.1)** silicon.
+**AscendKernelForge** solves both by pairing an **evolutionary hardware-in-the-loop engine** (`akf`) with **strict anti-cheat verification** — and proves itself across **three real Transformer production operator chains (FP16 & W8A8 INT8)** on live **Huawei Ascend 910B4 (CANN 9.2.1)** silicon.
 
 ---
 
-## Verified Live Ascend 910B4 Results (100% Anti-Cheat Passed via `akf verify`)
+## Verified Live Ascend 910B4 Results (3 Production Warheads)
 
-Both operator chains below were verified on live **Ascend 910B4** (`CANN 9.2.1`, PyTorch `2.9.0` / `torch_npu 2.9.0`, `NPUGraph` P50) using plain contiguous row-major FP16 weights (zero NZ pre-repacking) against **three fair stock baselines**:
-- `aclnnPair` (`torch_npu` op + `F.linear`)
-- `aclnnOut` (pre-allocated `torch.matmul(..., out=y)`)
-- **`aclnnNZ`** (production `FRACTAL_NZ` weights via `torch_npu.npu_format_cast(w, 29)`)
-- Plus identical `Serial` (isolating pure overlap gain) and **native-FFTS+ `MIX_AIC_1_2`** (`SyncAll<true>() + CrossCoreSetFlag<0x2, PIPE_MTE3>`).
+All benchmarks below were measured on live **Ascend 910B4** (`CANN 9.2.1`, PyTorch `2.9.0` / `torch_npu 2.9.0`, `NPUGraph` P50) against fair stock baselines (`aclnnPair`, pre-allocated `aclnnOut`, and production **`FRACTAL_NZ` `aclnnNZ`** via `npu_format_cast(..., 29)`).
 
-### Warhead #2: `SwiGLU + DownProj` (`y = (SiLU(gate) * up) @ W_down^T`) — Live 3-Generation Evolution (`Gen 0 → Gen 2`)
+### Warhead #3: Production W8A8 `SwiGLU + Dynamic Per-Token INT8 Quant + FRACTAL_NZ QuantMatmul`
+*1-Pass Ping-Pong Ascend C `aiv_swiglu_dynamic_quant` (`FP16 -> INT8 + FP32 scale`, bit-exact `q_diff = 0`, `s_err <= 9.31e-10`, explicit zero-scale guard) + Optimized Triton-Ascend `swiglu_quant` ([vllm-project/vllm-ascend#28168](https://github.com/vllm-project/vllm-ascend/pull/28168)) chained directly into Huawei's production **`FRACTAL_NZ` INT8 `torch_npu.npu_quant_matmul`**.*
+
+- **Standalone W8A8 Activation+Quant (`AscendC` vs `aclnn` 2-op `npu_swiglu + npu_dynamic_quant`)**: **15 / 16 wins (`1.29×–2.01×`)**, e.g. `(41, 4096)`: `15.59 → 7.74 µs` (**`2.01×`**); `(64, 5120)`: `17.24 → 8.72 µs` (**`1.98×`**); `(8, 2048)`: `8.20 → 4.21 µs` (**`1.94×`**). *(1 loss at `(128, 8192)` `0.96×` on the 2-pass `K > 6144` fallback.)*
+- **End-to-End W8A8 MLP DownProj (`AscendC + FRACTAL_NZ npu_quant_matmul`) — 20 / 20 CLEAN SWEEP**:
+  - **L2-Hot (10 / 10 wins)**: **`1.07×–1.31×` (`+6.5%` to `+24.0%`)** end-to-end (e.g., `(32, 4096, 4096)`: `36.44 → 27.71 µs`, `(128, 4096, 4096)`: `47.19 → 36.96 µs`).
+  - **L2-Cold >320 MB INT8 Weight Ring (10 / 10 wins)**: **`1.05×–1.22×` (`+4.6%` to `+17.8%`)** end-to-end (e.g., `(128, 4096, 4096)`: `56.02 → 46.03 µs`, `(32, 4096, 4096)`: `48.65 → 40.53 µs`, `(64, 4096, 4096)`: `51.80 → 44.31 µs`).
+- **Triton-Ascend `swiglu_quant` Optimization ([PR `#28168`](https://github.com/vllm-project/vllm-ascend/pull/28168), open upstream)**: **22 / 22 clean sweep (`1.07×–1.88×`, zero regressions)** across all decode, unbalanced-core, nightly MoE, `need_quant=False`, and wide `K = 5120 / 7168 / 8192` shapes, PLUS fixes `K > 8192` (e.g. `12288`) UB overflow crash (`25.76 µs`) and adds an explicit zero-scale guard.
+- Full source & verbatim logs: [`kernels/w8a8_swiglu_quant/`](kernels/w8a8_swiglu_quant/) · [`910b4_w8a8_full_4way.log`](kernels/w8a8_swiglu_quant/results/910b4_w8a8_full_4way.log) · [`910b4_pr4_largek_and_nightly.log`](kernels/w8a8_swiglu_quant/results/910b4_pr4_largek_and_nightly.log).
+
+### Warhead #2: FP16 `SwiGLU + DownProj` (`y = (SiLU(gate) * up) @ W_down^T`) — Live 3-Generation Evolution (`Gen 0 → Gen 2`)
 
 Guided by `dav_c220_910b4.json` + `akf suggest-tiles`, **Gen 0 compiled & passed all 13 correctness + edge-case shapes + 50x mutated ACLGraph replays on the very first attempt** (`max_abs = 2.44e-4`). Two hardware-feedback mutations (`Gen 0 → Gen 1 → Gen 2`) then discovered and applied the wide-`K` HBM burst + double-buffered `L1A` invariant:
 
@@ -26,22 +32,16 @@ Guided by `dav_c220_910b4.json` + `akf suggest-tiles`, **Gen 0 compiled & passed
 | **Gen 1** | `BK_L1=512` (1024B HBM bursts for `K≥5120`); tested `L1A_STAGES=1` at `M≥64` | `15/18` (`1.165×`) | `15/18` (`1.141×`) | `16/18` (`1.046×`) | `11/18` (`1.023×`) | `36/36` |
 | **Gen 2 (Pareto)** | **Crossover**: `BK_L1=512` double-buf (`M≤32`) + `BK_L1=256` double-buf (`M≥64`) | **`18/18` (`1.255×`)** | **`18/18` (`1.231×`)** | **`16/18` (`1.057×`)** | **`13/18` (`1.034×`)** | **`36/36`** |
 
-- **Standalone `OurAIV SwiGLU` vs Huawei `torch_npu.npu_swiglu`**: **10 / 10 clean sweep**, **`+12.9%` to `+34.0%` (`1.51×`)** faster across `K ∈ {4096, 8192}`, `M ∈ {1..128}` (e.g., `(32, 8192)`: `11.24 → 7.42 µs`; `(64, 4096)`: `11.11 → 7.65 µs`).
-- **Peak L2-Hot `SwiGLU + DownProj` wins**:
-  - `(32, 4096, 8192)`: `aclnnOut 50.26` / `aclnnNZ 47.56` → **`PDL 34.79 µs`** (**`1.44×` / `+30.8%`** vs Out, **`1.37×` / `+26.9%`** vs NZ)
-  - `(32, 4096, 5120)`: `aclnnOut 34.62` / `aclnnNZ 34.28` → **`PDL 24.86 µs`** (**`1.39×` / `+28.2%`** vs Out)
-  - `(64, 4096, 4096)`: `aclnnOut 34.65` / `aclnnNZ 34.82` → **`PDL 25.37 µs`** (**`1.37×` / `+26.8%`** vs Out)
-- **Peak L2-Cold (>320 MB) `SwiGLU + DownProj` wins**:
-  - `12 / 12` clean sweep on `K ∈ {4096, 5120}` vs `aclnnOut` (up to **`+11.7%`** at `(64, 4096, 4096)`: `62.11 → 54.81 µs`, beating `aclnnNZ 62.55` by **`+12.4%`**), plus `4 / 6` wins on `K = 8192` (up to **`+9.4%`** at `(16, 4096, 8192)`).
-  - *Honest boundary*: The only 2 L2-Cold losses vs `aclnnOut` are `(64, 4096, 8192)` (`-2.7%`) and `(128, 4096, 8192)` (`-11.3%`), where 910B4's 512 KB L1 physically cannot fit both double-buffered `L1A` and 2-stage `BK_L1=512` `L1B` — a physical limit removed by Ascend 950's (`arch35`) larger L1.
-- Verbatim Gen 0 / Gen 1 / Gen 2 logs: [`kernels/swiglu_downproj/results/`](kernels/swiglu_downproj/results/) · Full trace: [`kernels/swiglu_downproj/evolution_trace.json`](kernels/swiglu_downproj/evolution_trace.json).
+- **Standalone `OurAIV SwiGLU` vs Huawei `torch_npu.npu_swiglu`**: **10 / 10 clean sweep**, **`+12.9%` to `+34.0%` (`1.51×`)** faster.
+- **Peak wins**: L2-Hot up to **`1.44×` (`+30.8%`)** vs `aclnnOut` / **`1.37×` (`+26.9%`)** vs `aclnnNZ`; L2-Cold `12/12` sweep on `K ∈ {4096, 5120}` up to **`1.13×` (`+11.7%`)** vs `aclnnOut` / **`+12.4%`** vs `aclnnNZ`. *(Only 2 L2-Cold losses at `(64/128, 4096, 8192)` due to 910B4's 512 KB L1 cap.)*
+- Verbatim logs: [`kernels/swiglu_downproj/results/`](kernels/swiglu_downproj/results/) · Trace: [`kernels/swiglu_downproj/evolution_trace.json`](kernels/swiglu_downproj/evolution_trace.json).
 
-### Warhead #1: `RMSNorm + Linear` (`y = RMSNorm(x, gamma) @ W^T`) — V1 → V6 Complete Sweep
+### Warhead #1: FP16 `RMSNorm + Linear` (`y = RMSNorm(x, gamma) @ W^T`) — V1 → V6 Complete Sweep
 
 - **18 / 18 L2-Cold (>320 MB) clean sweep** vs BOTH `aclnnOut` (`1.04×–1.10×`, geomean `1.060×`) AND `FRACTAL_NZ aclnnNZ` (`1.02×–1.09×`, geomean `1.038×`), with **`+1.7%` to `+10.3%`** pure PDL overlap gain over `Serial`.
 - **19 / 21 L2-Hot wins vs `aclnnOut`** (`18 / 21` vs `aclnnNZ`), up to **`1.19×` (`+16.2%`)**.
 - **39 / 39 wins** of Zero-Epoch Dual-Stream PDL over single-op native-FFTS+ `MIX_AIC_1_2` (**75 / 75 combined across both `RMSNorm+Linear` and `SwiGLU+DownProj`**!).
-- Full source & standalone repo: [zabr1314/ascend-pdl-rmsnorm-linear](https://github.com/zabr1314/ascend-pdl-rmsnorm-linear) · Trace: [`kernels/rmsnorm_linear/evolution_trace.json`](kernels/rmsnorm_linear/evolution_trace.json).
+- Full standalone repo: [zabr1314/ascend-pdl-rmsnorm-linear](https://github.com/zabr1314/ascend-pdl-rmsnorm-linear) · Trace: [`kernels/rmsnorm_linear/evolution_trace.json`](kernels/rmsnorm_linear/evolution_trace.json).
 
 ---
 
@@ -57,11 +57,11 @@ src/ascend_kernel_forge/
 ├── diagnoser.py                 # Ascend C / bisheng / CANN runtime & 50 MHz timeline error diagnoser
 ├── verifier.py                  # Strict Anti-Cheat log parser & gatekeeper (50x replay, L2-cold, NZ, NaN)
 ├── evolver.py                   # Autonomous Generate -> Static Gate -> NPU Run -> Diagnose -> Verify loop
-│                                #   Pluggable runners: LocalNPURunner, SSHNPURunner + OpenAI-compat LLM client
 └── cli.py                       # `akf` CLI
 kernels/
 ├── rmsnorm_linear/              # Warhead #1 verified V1->V6 trace
-└── swiglu_downproj/             # Warhead #2 full Ascend C sources, bench & Gen0->Gen2 910B4 logs
+├── swiglu_downproj/             # Warhead #2 full Ascend C sources, bench & Gen0->Gen2 910B4 logs
+└── w8a8_swiglu_quant/           # Warhead #3 full W8A8 Ascend C + Triton sources & 4-way 910B4 logs
 ```
 
 ---
@@ -72,35 +72,13 @@ kernels/
 pip install -e .
 pytest -v
 
-# 1. Inspect verified silicon invariants for dav-c220 (910B/910C) or arch35 (Ascend 950)
 akf kb --target dav-c220
 akf kb --target ascend950dt
-
-# 2. Pre-compile static SRAM & wave-balance check (catches 512KB L1 / 32KB L0 bank bugs before touching NPU!)
 akf check-sram --target dav-c220 --M 64 --N 4096 --K 8192 --BM 64 --BN 208 --BK-L1 256 --BK-L0 64 --stages 4
-
-# 3. Rank SRAM-legal Cube tile candidates for any shape
 akf suggest-tiles --target dav-c220 --M 64 --N 4096 --K 8192 --top 5
-
-# 4. Diagnose bisheng / CANN runtime errors (507015, MTE OOB, UB overflow, SyncAll hang, stale flags)
 akf diagnose path/to/build_or_run.log
-
-# 5. Enforce anti-cheat verification gates on any benchmark log
 akf verify kernels/swiglu_downproj/results/910b4_swiglu_downproj_gen2.log
 ```
-
-### Reproduce Warhead #2 (`SwiGLU + DownProj`) on Ascend 910B4
-```bash
-source /usr/local/Ascend/cann-9.2.1/set_env.sh
-python3 kernels/swiglu_downproj/scripts/run_bench.py --soc Ascend910B4
-```
-
----
-
-## Roadmap
-- **Ascend 950PR / 950DT (`arch35` / Atlas A5) Live Calibration**: Populate `arch35_ascend950.json` micro-probes and synthesize direct Cube→UB (`CrossCoreSetFlag<0x4>`) + FP8/FP4 fused kernels on first A5 silicon access.
-- **W8A8 / BF16 Quantized Production Operators**: Extend Warheads to `RMSNorm + Dynamic INT8/FP8 Quant + QuantMatmul` and MoE GroupedMatmul + UnifiedBus/HCCL overlap.
-- **Upstream `vllm-ascend` Integration**: Wire verified evolved kernels directly into `vllm-ascend` custom ops & multi-stream ACLGraph scheduler (see open Triton PRs [`#27983`](https://github.com/vllm-project/vllm-ascend/pull/27983), [`#27982`](https://github.com/vllm-project/vllm-ascend/pull/27982), [`#27900`](https://github.com/vllm-project/vllm-ascend/pull/27900), and RFC [`#27200`](https://github.com/vllm-project/vllm-ascend/issues/27200#issuecomment-8018385987)).
 
 ## License
 

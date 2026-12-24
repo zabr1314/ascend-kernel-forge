@@ -1,0 +1,261 @@
+/opt/venv/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.2.1 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/venv/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.2.1/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/venv/lib/python3.11/site-packages/torch_npu/utils/_path_manager.py:66: UserWarning: Permission mismatch: The owner of /opt/venv/lib/python3.11/site-packages/torch_npu/lib/libop_plugin_atb.so does not match.
+  warnings.warn(f"Permission mismatch: The owner of {path} does not match.")
+/opt/venv/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.2.1 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/opt/venv/lib/python3.11/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.2.1/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+Environment: torch=2.9.0+cpu, torch_npu=2.9.0, triton=3.6.0, device=Ascend910B4
+=== 1. Building libw8a8_swiglu_quant_kernels.so for Ascend910B4 ===
+-- The C compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done
+-- Generating done
+-- Build files have been written to: /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build
+[  2%] Creating directories for 'w8a8_swiglu_quant_kernels_precompile'
+[  4%] No download step for 'w8a8_swiglu_quant_kernels_precompile'
+[  7%] No update step for 'w8a8_swiglu_quant_kernels_precompile'
+[  9%] No patch step for 'w8a8_swiglu_quant_kernels_precompile'
+[ 11%] Performing configure step for 'w8a8_swiglu_quant_kernels_precompile'
+-- The C compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done
+-- Generating done
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    DYNAMIC_MODE
+    INCLUDE_DIR
+
+
+-- Build files have been written to: /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_precompile-prefix/src/w8a8_swiglu_quant_kernels_precompile-build
+[ 14%] Performing build step for 'w8a8_swiglu_quant_kernels_precompile'
+[100%] Building CXX object CMakeFiles/precompile_obj.dir/opt/atomgit/w8a8_swiglu_quant/build_w8a8/aiv_swiglu_dynamic_quant.cpp.o
+[100%] Built target precompile_obj
+[100%] Built target check_src_template
+[ 16%] No install step for 'w8a8_swiglu_quant_kernels_precompile'
+[ 19%] Completed 'w8a8_swiglu_quant_kernels_precompile'
+[ 19%] Built target w8a8_swiglu_quant_kernels_precompile
+[ 21%] Creating directories for 'w8a8_swiglu_quant_kernels_preprocess'
+[ 23%] No download step for 'w8a8_swiglu_quant_kernels_preprocess'
+[ 26%] No update step for 'w8a8_swiglu_quant_kernels_preprocess'
+[ 28%] No patch step for 'w8a8_swiglu_quant_kernels_preprocess'
+[ 30%] Performing configure step for 'w8a8_swiglu_quant_kernels_preprocess'
+-- The C compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done
+-- Generating done
+-- Build files have been written to: /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_preprocess-prefix/src/w8a8_swiglu_quant_kernels_preprocess-build
+[ 33%] Performing build step for 'w8a8_swiglu_quant_kernels_preprocess'
+[100%] Building CXX object CMakeFiles/aiv_obj.dir/opt/atomgit/w8a8_swiglu_quant/build_w8a8/aiv_swiglu_dynamic_quant.cpp.o
+[100%] Building CXX object CMakeFiles/preprocess_obj.dir/opt/atomgit/w8a8_swiglu_quant/build_w8a8/aiv_swiglu_dynamic_quant.cpp.o
+[100%] Building CXX object CMakeFiles/aic_obj.dir/opt/atomgit/w8a8_swiglu_quant/build_w8a8/aiv_swiglu_dynamic_quant.cpp.o
+[100%] Built target preprocess_obj
+[100%] Built target aic_obj
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_preprocess-prefix/src/w8a8_swiglu_quant_kernels_preprocess-build/CMakeFiles/aic_obj.dir/opt/atomgit/w8a8_swiglu_quant/build_w8a8/aiv_swiglu_dynamic_quant.cpp.o -o /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_preprocess-prefix/src/w8a8_swiglu_quant_kernels_preprocess-build/CMakeFiles/aic_obj.dir/opt/atomgit/w8a8_swiglu_quant/build_w8a8/aiv_swiglu_dynamic_quant.cpp.o[100%] Built target merge_aic_obj_text
+[100%] Built target aiv_obj
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_preprocess-prefix/src/w8a8_swiglu_quant_kernels_preprocess-build/CMakeFiles/aiv_obj.dir/opt/atomgit/w8a8_swiglu_quant/build_w8a8/aiv_swiglu_dynamic_quant.cpp.o -o /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_preprocess-prefix/src/w8a8_swiglu_quant_kernels_preprocess-build/CMakeFiles/aiv_obj.dir/opt/atomgit/w8a8_swiglu_quant/build_w8a8/aiv_swiglu_dynamic_quant.cpp.o[100%] Built target merge_aiv_obj_text
+[100%] Built target _host_cpp
+[ 35%] No install step for 'w8a8_swiglu_quant_kernels_preprocess'
+[ 38%] Completed 'w8a8_swiglu_quant_kernels_preprocess'
+[ 38%] Built target w8a8_swiglu_quant_kernels_preprocess
+[ 40%] Creating directories for 'w8a8_swiglu_quant_kernels_aic_device'
+[ 42%] Creating directories for 'w8a8_swiglu_quant_kernels_aiv_device'
+[ 45%] Creating directories for 'w8a8_swiglu_quant_kernels_host'
+[ 47%] No download step for 'w8a8_swiglu_quant_kernels_host'
+[ 50%] No download step for 'w8a8_swiglu_quant_kernels_aiv_device'
+[ 52%] No download step for 'w8a8_swiglu_quant_kernels_aic_device'
+[ 54%] No update step for 'w8a8_swiglu_quant_kernels_host'
+[ 57%] No update step for 'w8a8_swiglu_quant_kernels_aic_device'
+[ 59%] No update step for 'w8a8_swiglu_quant_kernels_aiv_device'
+[ 61%] No patch step for 'w8a8_swiglu_quant_kernels_host'
+[ 64%] No patch step for 'w8a8_swiglu_quant_kernels_aiv_device'
+[ 66%] No patch step for 'w8a8_swiglu_quant_kernels_aic_device'
+[ 69%] Performing configure step for 'w8a8_swiglu_quant_kernels_host'
+[ 71%] Performing configure step for 'w8a8_swiglu_quant_kernels_aiv_device'
+[ 73%] Performing configure step for 'w8a8_swiglu_quant_kernels_aic_device'
+-- The C compiler identification is GNU 11.4.0
+-- The C compiler identification is GNU 11.4.0
+-- The C compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Detecting C compiler ABI info - done
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting C compile features - done
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compiler ABI info - done
+-- Detecting CXX compile features - done
+-- Configuring done
+-- Generating done
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    ASCEND_PYTHON_EXECUTABLE
+
+
+-- Build files have been written to: /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_host-prefix/src/w8a8_swiglu_quant_kernels_host-build
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done
+-- Generating done
+-- Build files have been written to: /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_aiv_device-prefix/src/w8a8_swiglu_quant_kernels_aiv_device-build
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done
+-- Generating done
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    BUILD_MODE
+
+
+-- Build files have been written to: /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_aic_device-prefix/src/w8a8_swiglu_quant_kernels_aic_device-build
+[ 76%] Performing build step for 'w8a8_swiglu_quant_kernels_host'
+[ 78%] Performing build step for 'w8a8_swiglu_quant_kernels_aic_device'
+[ 80%] Performing build step for 'w8a8_swiglu_quant_kernels_aiv_device'
+[100%] Building CXX object CMakeFiles/host_bisheng_obj.dir/opt/atomgit/w8a8_swiglu_quant/build_w8a8/aiv_swiglu_dynamic_quant.cpp.o
+[ 83%] No install step for 'w8a8_swiglu_quant_kernels_aic_device'
+[100%] Building CXX object CMakeFiles/device_aiv_obj.dir/opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/auto_gen/w8a8_swiglu_quant_kernels/auto_gen_aiv_swiglu_dynamic_quant.cpp.o
+[ 85%] Completed 'w8a8_swiglu_quant_kernels_aic_device'
+[ 85%] Built target w8a8_swiglu_quant_kernels_aic_device
+[100%] Built target host_bisheng_obj
+[ 88%] Performing install step for 'w8a8_swiglu_quant_kernels_host'
+Consolidate compiler generated dependencies of target host_bisheng_obj
+[100%] Built target host_bisheng_obj
+Install the project...
+-- Install configuration: "Release"
+-- Installing: /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_host_dir/./objects-Release/host_bisheng_obj/opt/atomgit/w8a8_swiglu_quant/build_w8a8/aiv_swiglu_dynamic_quant.cpp.o
+[ 90%] Completed 'w8a8_swiglu_quant_kernels_host'
+[ 90%] Built target w8a8_swiglu_quant_kernels_host
+[100%] Built target device_aiv_obj
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld  -m aicorelinux -r  -Ttext=0 /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_aiv_device-prefix/src/w8a8_swiglu_quant_kernels_aiv_device-build/CMakeFiles/device_aiv_obj.dir/opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/auto_gen/w8a8_swiglu_quant_kernels/auto_gen_aiv_swiglu_dynamic_quant.cpp.o -static -o /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_aiv_device_dir/device_aiv.o
+[100%] Built target merge_aiv_device_obj
+[ 92%] No install step for 'w8a8_swiglu_quant_kernels_aiv_device'
+[ 95%] Completed 'w8a8_swiglu_quant_kernels_aiv_device'
+[ 95%] Built target w8a8_swiglu_quant_kernels_aiv_device
+/usr/local/Ascend/cann-9.2.1/aarch64-linux/ccec_compiler/bin/ld.lld -x -m aicorelinux   -Ttext=0 /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_aiv_device_dir/device_aiv.o -static -o /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_merge_obj_dir/device_aiv.o
+[ 95%] Built target w8a8_swiglu_quant_kernels_merge_obj
+[ 97%] Building CXX object CMakeFiles/w8a8_swiglu_quant_kernels_host_stub_obj.dir/auto_gen/w8a8_swiglu_quant_kernels/host_stub.cpp.o
+[ 97%] Built target w8a8_swiglu_quant_kernels_host_stub_obj
+[100%] Linking CXX shared library lib/libw8a8_swiglu_quant_kernels.so
+/usr/local/Ascend/cann-9.2.1/bin/ascendc_pack_kernel /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/CMakeFiles/w8a8_swiglu_quant_kernels_host_stub_obj.dir/auto_gen/w8a8_swiglu_quant_kernels/host_stub.cpp.o /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_merge_obj_dir/device_aiv.o 1 /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/CMakeFiles/w8a8_swiglu_quant_kernels_host_stub_obj.dir/auto_gen/w8a8_swiglu_quant_kernels/host_stub.cpp.o
+recompile: /usr/bin/c++ -fPIC -O3 -DNDEBUG -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -s -shared -Wl,-soname,libw8a8_swiglu_quant_kernels.so -o lib/libw8a8_swiglu_quant_kernels.so CMakeFiles/w8a8_swiglu_quant_kernels_host_stub_obj.dir/auto_gen/w8a8_swiglu_quant_kernels/host_stub.cpp.o /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/w8a8_swiglu_quant_kernels_host_dir/objects-Release/host_bisheng_obj/opt/atomgit/w8a8_swiglu_quant/build_w8a8/aiv_swiglu_dynamic_quant.cpp.o    -L/usr/local/Ascend/cann-9.2.1/lib64  -L/usr/local/Ascend/cann-9.2.1/tools/simulator/Ascend910B4/lib  /usr/local/Ascend/cann-9.2.1/lib64/libascendc_runtime.a -lascend_dump -lc_sec
+[100%] Built target w8a8_swiglu_quant_kernels
+Built OK: /opt/atomgit/w8a8_swiglu_quant/build_w8a8/build/lib/libw8a8_swiglu_quant_kernels.so
+
+=== 2. Correctness + Zero-Row NaN Bug Reproduction + Large-K UB Safety ===
+  Zero-row (scale==0) safety PASS: AscendC (and Triton_Opt=True) produce exact 0 (zero NaNs)!
+  (  1,2048, float16,gl=0) PASS: Triton_Opt s_err=0.00e+00 q_diff=1 | AscendC s_err=0.00e+00 q_diff=0
+  ( 16,1536,bfloat16,gl=1) PASS: Triton_Opt s_err=0.00e+00 q_diff=1
+  ( 41,2048,bfloat16,gl=0) PASS: Triton_Opt s_err=9.31e-10 q_diff=1
+  ( 81,3072, float16,gl=1) PASS: Triton_Opt s_err=9.31e-10 q_diff=1 | AscendC s_err=9.31e-10 q_diff=0
+  ( 64,4096, float16,gl=0) PASS: Triton_Opt s_err=9.31e-10 q_diff=1 | AscendC s_err=9.31e-10 q_diff=0
+  (128,4096,bfloat16,gl=0) PASS: Triton_Opt s_err=9.31e-10 q_diff=1
+  ( 64,5120, float16,gl=0) PASS: Triton_Opt s_err=0.00e+00 q_diff=1 | AscendC s_err=0.00e+00 q_diff=0
+  ( 64,8192, float16,gl=0) PASS: Triton_Opt s_err=9.31e-10 q_diff=1 | AscendC s_err=9.31e-10 q_diff=0
+
+=== 3. Standalone SwiGLU + Dynamic INT8 Quant Showdown (FP16, NPUGraph P50 us) ===
+Shape (M, K)   | aclnn2op | TriStock |   TriOpt |  AscendC | TriOpt/Stk | AscC/aclnn
+(  1,2048)     |     5.98 |     5.33 |     3.56 |     3.54 |      1.50x |      1.69x
+(  8,2048)     |     8.20 |     6.54 |     4.20 |     4.21 |      1.56x |      1.94x
+( 16,2048)     |     8.99 |     6.74 |     4.73 |     4.72 |      1.42x |      1.90x
+( 41,2048)     |    11.37 |     8.33 |     7.10 |     7.15 |      1.17x |      1.59x
+( 64,2048)     |    13.10 |     8.72 |     8.15 |     7.86 |      1.07x |      1.67x
+( 81,2048)     |    14.83 |    10.01 |     8.77 |     7.79 |      1.14x |      1.90x
+(128,2048)     |    17.14 |    11.73 |    10.57 |     9.04 |      1.11x |      1.90x
+(512,2048)     |    24.18 |    26.50 |    20.43 |    16.26 |      1.30x |      1.49x
+( 16,4096)     |    10.09 |     7.85 |     5.67 |     5.32 |      1.39x |      1.90x
+( 41,4096)     |    15.59 |    10.49 |     8.33 |     7.74 |      1.26x |      2.01x
+( 64,4096)     |    16.42 |    11.46 |     9.78 |     8.56 |      1.17x |      1.92x
+(128,4096)     |    20.11 |    16.40 |    12.61 |    10.63 |      1.30x |      1.89x
+(256,4096)     |    23.17 |    24.07 |    18.82 |    14.53 |      1.28x |      1.59x
+( 64,5120)     |    17.24 |      OOB |    16.71 |     8.72 |     FIXED! |      1.98x
+( 64,8192)     |    22.17 |      OOB |    18.82 |    17.14 |     FIXED! |      1.29x
+(128,8192)     |    27.17 |      OOB |    32.01 |    28.20 |     FIXED! |      0.96x
+
+=== 4. End-to-End W8A8 MLP DownProj (+ FRACTAL_NZ INT8 npu_quant_matmul, NPUGraph P50 us) ===
+  npu_quant_matmul (FRACTAL_NZ INT8, out=fp16) scale_dtype=torch.float32 OK!
+
+--- L2-HOT W8A8 End-to-End DownProj (y = quant_matmul(swiglu_quant(gu), w_i8_nz)) ---
+Shape (M,N,K)   | aclnn2op+QMM | TriStock+QMM | TriOpt+QMM |   AscC+QMM | AscC vs aclnn
+(  1,4096,4096) |        25.59 |        25.81 |      23.86 |      23.48 |  1.09x ( +8.2%)
+( 16,4096,4096) |        30.99 |        27.73 |      25.82 |      25.51 |  1.21x (+17.7%)
+( 32,4096,4096) |        36.44 |        29.69 |      27.97 |      27.71 |  1.31x (+24.0%)
+  [E2E Parity Check (64,4096,4096)]: max_abs_vs_aclnn_w8a8 = 1.406e-01
+( 64,4096,4096) |        39.59 |        33.79 |      32.15 |      31.85 |  1.24x (+19.5%)
+(128,4096,4096) |        47.19 |        42.87 |      39.32 |      36.96 |  1.28x (+21.7%)
+(  1,4096,5120) |        27.47 |          OOB |      29.76 |      25.69 |  1.07x ( +6.5%)
+( 16,4096,5120) |        32.76 |          OOB |      31.36 |      27.47 |  1.19x (+16.2%)
+( 32,4096,5120) |        37.39 |          OOB |      32.69 |      29.21 |  1.28x (+21.9%)
+  [E2E Parity Check (64,4096,5120)]: max_abs_vs_aclnn_w8a8 = 1.406e-01
+( 64,4096,5120) |        42.59 |          OOB |      41.39 |      34.76 |  1.23x (+18.4%)
+(128,4096,5120) |        49.36 |          OOB |      57.00 |      40.79 |  1.21x (+17.4%)
+
+--- L2-COLD W8A8 End-to-End DownProj (y = quant_matmul(swiglu_quant(gu), w_i8_nz)) ---
+Shape (M,N,K)   | aclnn2op+QMM | TriStock+QMM | TriOpt+QMM |   AscC+QMM | AscC vs aclnn
+(  1,4096,4096) |        38.68 |        38.79 |      36.81 |      36.29 |  1.07x ( +6.2%)
+( 16,4096,4096) |        43.76 |        40.47 |      38.26 |      37.99 |  1.15x (+13.2%)
+( 32,4096,4096) |        48.65 |        42.02 |      40.83 |      40.53 |  1.20x (+16.7%)
+( 64,4096,4096) |        51.80 |        46.00 |      44.24 |      44.31 |  1.17x (+14.5%)
+(128,4096,4096) |        56.02 |        51.77 |      47.91 |      46.03 |  1.22x (+17.8%)
+(  1,4096,5120) |        43.72 |          OOB |      45.62 |      41.71 |  1.05x ( +4.6%)
+( 16,4096,5120) |        48.57 |          OOB |      47.12 |      43.30 |  1.12x (+10.8%)
+( 32,4096,5120) |        53.70 |          OOB |      49.18 |      45.72 |  1.17x (+14.9%)
+( 64,4096,5120) |        57.58 |          OOB |      56.51 |      49.93 |  1.15x (+13.3%)
+(128,4096,5120) |        60.83 |          OOB |      68.59 |      52.53 |  1.16x (+13.6%)
+
+W8A8_SWIGLU_QUANT_COMPLETE_SUCCESS
