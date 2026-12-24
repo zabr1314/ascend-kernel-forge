@@ -503,6 +503,9 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         "KellerJordan/modded-nanogpt/pull/429",
         "zabr1314/DualPolarMuon",
         "flagos-ai/FlagGems-sglang/pull/514",
+        "flagos-ai/FlagGems-sglang/pull/515",
+        "zabr1314/openkda-multi-backend",
+        "evidence/metax_c550_ledger.jsonl",
         "flagos-ai/FlagGems/pull/12946",
         "vllm-project/vllm-ascend/issues/27461#issuecomment-8023164679",
         "vllm-project/vllm-ascend/issues/27461#issuecomment-8028798832",
@@ -543,4 +546,18 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         text = cf.read_text(encoding="utf-8")
         assert "Human Decisions" in text, f"Missing Human Decisions section in {cf.name}"
         assert "人类决策笔记" in text, f"Missing bilingual Human Decisions header in {cf.name}"
+
+    # 5. Live MetaX C550 32MB Cold-L2 ABBA Ledger + KB/Skill sync (openkda-multi-backend@f93ae5d)
+    mx_skill = (repo_root / "skills" / "metax-c550-maca" / "SKILL.md").read_text(encoding="utf-8")
+    assert "160.9 TFLOPS" in mx_skill and "7.7×" in mx_skill and "FlagGems-sglang#515" in mx_skill
+    assert (repo_root / "hardware_kb" / "metax_c550.json").read_bytes() == (
+        repo_root / "src" / "ascend_kernel_forge" / "hardware_kb_data" / "metax_c550.json"
+    ).read_bytes()
+    ledger_lines = [
+        json.loads(line)
+        for line in (repo_root / "evidence" / "metax_c550_ledger.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert {row["op_name"] for row in ledger_lines} == {"extend_attention", "context_attention"}
+    assert all(row["all_passed"] is True and row["l2_flush_bytes"] == 33554432 for row in ledger_lines)
 
