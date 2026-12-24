@@ -8,9 +8,20 @@ Generic LLM coding agents fail badly on domestic NPUs for two reasons: (1) they 
 
 ---
 
-## Verified Live Ascend 910B4 Results (3 Production Warheads)
+## Verified Live Ascend 910B4 Results (4 Production Warheads)
 
-All benchmarks below were measured on live **Ascend 910B4** (`CANN 9.2.1`, PyTorch `2.9.0` / `torch_npu 2.9.0`, `NPUGraph` P50) against fair stock baselines (`aclnnPair`, pre-allocated `aclnnOut`, and production **`FRACTAL_NZ` `aclnnNZ`** via `npu_format_cast(..., 29)`).
+All benchmarks below were measured on live **Ascend 910B4** (`CANN 9.2.1`, PyTorch `2.9.0` / `torch_npu 2.9.0`, `NPUGraph` P50) against fair stock baselines (`aclnnPair`, pre-allocated `aclnnOut`, production **`FRACTAL_NZ` `aclnnNZ`**, and Huawei's official fused **`torch_npu.npu_add_rms_norm_dynamic_quant`**).
+
+### Warhead #4: Full W8A8 Transformer MLP Block (`Add+RMSNorm+Quant -> GateUp FRACTAL_NZ QMM -> SwiGLU+Quant -> DownProj FRACTAL_NZ QMM`)
+*1-Pass UB-`gamma`-preloaded Ping-Pong Ascend C `aiv_add_rmsnorm_dynamic_quant` (`r_err = 0.00e+00`, `s_err <= 1.49e-08`, `q_diff = 0` on 7/8 shapes, zero-row safe, 50x mutated ACLGraph replay PASS) + Warhead #3 `aiv_swiglu_dynamic_quant` chained with Huawei's **`FRACTAL_NZ` INT8 `torch_npu.npu_quant_matmul`** — benchmarked head-to-head against BOTH 2-op `aclnn` AND Huawei's **official fused `torch_npu.npu_add_rms_norm_dynamic_quant`**.*
+
+- **Standalone `Add + RMSNorm + Dynamic INT8 Quant` (`AscendC` vs Huawei official fused `npu_add_rms_norm_dynamic_quant`)**:
+  - **17 / 17 clean sweep vs 2-op `aclnn` (`1.20×–1.76×`)**;
+  - **15 / 17 wins + 1 tie vs Huawei's OFFICIAL FUSED `npu_add_rms_norm_dynamic_quant` (`1.05×–1.17×`)**, including DeepSeek-V3 `K = 7168` (`12.28 → 10.99 µs`, **`1.12×`**), Llama-3 70B `K = 8192` (`12.77 → 11.47 µs`, **`1.11×`**), `(32, 4096)` (`9.39 → 8.06 µs`, **`1.17×`**), and `(32, 5120)` (`9.46 → 8.32 µs`, **`1.14×`**). *(1 loss at `(41, 4096)` `0.91×` due to `41 % 40 = 1` tail row.)*
+- **Full End-to-End W8A8 Transformer MLP Block (`4096×4096`, `4096×5120`, `5120×5120`, `M ∈ {1..128}`)**:
+  - **L2-Hot**: **14 / 15 wins vs `Stock2opMLP`** (up to **`1.17×` / `+14.8%`**) and **13 / 15 wins vs `StockFusMLP`** (up to **`1.15×` / `+12.7%`** at `(32, 4096, 4096)`: `101.43 → 88.51 µs`, **`1.14×` / `+12.5%`** at `(32, 4096, 5120)`).
+  - **L2-Cold (>320 MB distinct INT8 weight rings)**: **13 / 15 wins vs `Stock2opMLP`** and **11 / 15 wins vs `StockFusMLP`** — **5/5 clean sweep on `(4096, 4096)`** up to **`1.11×` / `+10.2%`** vs `StockFusMLP` (`121.54 → 109.11 µs`) and **`+9.7%`** at `M = 128` (`146.23 → 132.07 µs`). *(Disclosed caveat: slight `-0.4%` to `-3.0%` loss at `(64/128, 5120, 5120)` and `(64/128, 4096, 5120)` vs `StockFusMLP`.)*
+- Full source & verbatim log: [`kernels/w8a8_transformer_mlp/`](kernels/w8a8_transformer_mlp/) · [`results/910b4_w8a8_mlp_block.log`](kernels/w8a8_transformer_mlp/results/910b4_w8a8_mlp_block.log).
 
 ### Warhead #3: Production W8A8 `SwiGLU + Dynamic Per-Token INT8 Quant + FRACTAL_NZ QuantMatmul`
 *1-Pass Ping-Pong Ascend C `aiv_swiglu_dynamic_quant` (`FP16 -> INT8 + FP32 scale`, bit-exact `q_diff = 0`, `s_err <= 9.31e-10`, explicit zero-scale guard) + Optimized Triton-Ascend `swiglu_quant` ([vllm-project/vllm-ascend#28168](https://github.com/vllm-project/vllm-ascend/pull/28168)) chained directly into Huawei's production **`FRACTAL_NZ` INT8 `torch_npu.npu_quant_matmul`**.*
@@ -61,7 +72,8 @@ src/ascend_kernel_forge/
 kernels/
 ├── rmsnorm_linear/              # Warhead #1 verified V1->V6 trace
 ├── swiglu_downproj/             # Warhead #2 full Ascend C sources, bench & Gen0->Gen2 910B4 logs
-└── w8a8_swiglu_quant/           # Warhead #3 full W8A8 Ascend C + Triton sources & 4-way 910B4 logs
+├── w8a8_swiglu_quant/           # Warhead #3 full W8A8 Ascend C + Triton sources & 4-way 910B4 logs
+└── w8a8_transformer_mlp/        # Warhead #4 full W8A8 Transformer MLP Block (vs official fused CANN ops)
 ```
 
 ---
