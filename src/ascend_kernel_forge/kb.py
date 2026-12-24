@@ -1,23 +1,25 @@
 """Hardware Silicon Knowledge Base & Static SRAM / Wave-Balance / Kernel Lint Validator."""
 from __future__ import annotations
 
+import ast
 import json
 import math
 import pathlib
 import re
 from dataclasses import dataclass, field
+from importlib import resources
 from typing import Any
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 KB_DIR = REPO_ROOT / "hardware_kb"
 
+# Explicit SKU mapping: never silently alias higher-core 910B1/910C SKUs to 20-AIC 910B4!
 KB_ALIASES = {
     "dav-c220": "dav_c220_910b4.json",
-    "910b": "dav_c220_910b4.json",
+    "dav-c220-910b4": "dav_c220_910b4.json",
     "910b4": "dav_c220_910b4.json",
     "ascend910b4": "dav_c220_910b4.json",
-    "910c": "dav_c220_910b4.json",
     "arch22": "dav_c220_910b4.json",
     "arch35": "arch35_ascend950.json",
     "950": "arch35_ascend950.json",
@@ -27,14 +29,22 @@ KB_ALIASES = {
     "a5": "arch35_ascend950.json",
 }
 
+UNVERIFIED_SKU_WARNINGS = {
+    "910b": "Target '910b' is ambiguous across 910B1/B2 (24 AIC/64GB) and 910B4 (20 AIC/32GB); defaulting to verified 910B4 profile — recalibrate AIC core count before production use on 910B1/B2/B3.",
+    "910c": "Target '910c' (Atlas A3 dual-die, 40-48 AIC/128GB) is NOT live-calibrated in this repo; falling back to dav-c220_910b4 SRAM invariants only — recalibrate AIC core count and L2-cold sizing on real 910C hardware.",
+}
+
 
 @dataclass
 class HardwareKB:
     arch_id: str
     raw: dict[str, Any]
+    sku_warning: str = ""
 
     @property
     def is_live_verified(self) -> bool:
+        if self.sku_warning:
+            return False
         ver = self.raw.get("verified_on", {})
         if "live_silicon_verified" in ver:
             return bool(ver["live_silicon_verified"])
@@ -42,6 +52,8 @@ class HardwareKB:
 
     @property
     def verification_status(self) -> str:
+        if self.sku_warning:
+            return "SKU_FALLBACK_RECALIBRATION_REQUIRED"
         if "verification_status" in self.raw:
             return str(self.raw["verification_status"])
         return "LIVE_SILICON_VERIFIED" if self.is_live_verified else "EXPERIMENTAL_UNVERIFIED"
@@ -83,7 +95,9 @@ class HardwareKB:
             f"Target Ascend Architecture: {self.arch_id} ({', '.join(self.raw.get('soc_examples', []))})",
             f"Verification Status: {self.verification_status}",
         ]
-        if not self.is_live_verified:
+        if self.sku_warning:
+            lines.append(f"[SKU WARNING] {self.sku_warning}")
+        elif not self.is_live_verified:
             lines.append(
                 "[EXPERIMENTAL — NOT LIVE-SILICON VERIFIED; PUBLIC-SOURCE ESTIMATE ONLY] "
                 "Do NOT treat SRAM capacities or core counts below as confirmed hardware specs."
@@ -98,7 +112,7 @@ class HardwareKB:
         for inv in self.invariants:
             lines.append(f"  - [{inv['severity'].upper()}] {inv['id']}: {inv['rule']}")
         probes = self.raw.get("measured_microprobes_us", {})
-        if probes:
+        if probes and not self.sku_warning:
             lines.append("Verified Micro-Probe Latencies (NPUGraph P50 us):")
             for k, v in probes.items():
                 lines.append(f"  - {k}: {v:.2f} us")
@@ -130,15 +144,35 @@ class StaticKernelLintResult:
     warnings: list[str] = field(default_factory=list)
 
 
+def _read_bundled_kb(fname: str) -> dict[str, Any]:
+    # Prefer packaged data (works in non-editable wheel installs), fall back to repo hardware_kb/
+    try:
+        pkg_file = resources.files("ascend_kernel_forge").joinpath("hardware_kb_data", fname)
+        if pkg_file.is_file():
+            return json.loads(pkg_file.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    repo_path = KB_DIR / fname
+    if repo_path.exists():
+        return json.loads(repo_path.read_text(encoding="utf-8"))
+    raise FileNotFoundError(f"Bundled hardware KB '{fname}' not found in package data or {KB_DIR}.")
+
+
 def load_kb(target: str = "dav-c220") -> HardwareKB:
     key = target.strip().lower()
+    sku_warning = UNVERIFIED_SKU_WARNINGS.get(key, "")
+    if sku_warning:
+        data = _read_bundled_kb("dav_c220_910b4.json")
+        return HardwareKB(arch_id=data["arch_id"], raw=data, sku_warning=sku_warning)
     fname = KB_ALIASES.get(key)
     if fname is not None:
-        path = KB_DIR / fname
-    else:
-        path = pathlib.Path(target)
+        data = _read_bundled_kb(fname)
+        return HardwareKB(arch_id=data["arch_id"], raw=data)
+    path = pathlib.Path(target)
     if not path.exists():
-        raise FileNotFoundError(f"Unknown hardware KB target '{target}'. Available: {sorted(KB_ALIASES)}")
+        raise FileNotFoundError(
+            f"Unknown hardware KB target '{target}'. Available: {sorted(list(KB_ALIASES) + list(UNVERIFIED_SKU_WARNINGS))}"
+        )
     data = json.loads(path.read_text(encoding="utf-8"))
     return HardwareKB(arch_id=data["arch_id"], raw=data)
 
@@ -163,12 +197,18 @@ def check_gemm_tile(
     errors: list[str] = []
     warnings: list[str] = []
 
-    if not kb.is_live_verified:
+    if kb.sku_warning:
+        warnings.append(kb.sku_warning)
+    elif not kb.is_live_verified:
         warnings.append(
             f"{kb.arch_id} is an experimental public-source profile (live_silicon_verified=false); "
             "re-verify SRAM limits on real hardware."
         )
 
+    if M <= 0 or N <= 0 or K <= 0:
+        errors.append(f"Matrix dimensions M={M}, N={N}, K={K} must all be positive.")
+    if L1B_STAGES < 1:
+        errors.append(f"L1B_STAGES={L1B_STAGES} must be >= 1.")
     if BM <= 0 or BM % 16 != 0:
         errors.append(f"BM={BM} must be a positive multiple of 16.")
     if BN_CAP <= 0 or BN_CAP % 16 != 0:
@@ -177,13 +217,13 @@ def check_gemm_tile(
         errors.append(f"BK_L1={BK_L1} must be divisible by BK_L0={BK_L0}.")
     elif (BK_L1 // BK_L0) % 2 != 0:
         errors.append(f"NUM_SUB=BK_L1/BK_L0={BK_L1 // BK_L0} must be even for static ping-pong unroll-by-2.")
-    if K % BK_L1 != 0:
+    if K > 0 and BK_L1 > 0 and K % BK_L1 != 0:
         errors.append(f"K={K} must be divisible by BK_L1={BK_L1}.")
-    if N % 16 != 0:
+    if N > 0 and N % 16 != 0:
         errors.append(f"N={N} must be divisible by 16 (Cube fractal N).")
 
     l1a_bytes = (BM * K * elem_bytes) if resident_l1a else (2 * BM * BK_L1 * elem_bytes)
-    l1b_bytes = L1B_STAGES * BN_CAP * BK_L1 * elem_bytes
+    l1b_bytes = max(L1B_STAGES, 0) * BN_CAP * BK_L1 * elem_bytes
     l1_used = l1a_bytes + l1b_bytes
     if l1_used > kb.l1_bytes:
         errors.append(
@@ -207,12 +247,12 @@ def check_gemm_tile(
     if l0c_used > kb.l0c_bytes:
         errors.append(f"L0C overflow: {l0c_used // 1024}KB > {kb.l0c_bytes // 1024}KB.")
 
-    total_fracts = N // 16
+    total_fracts = max(N, 0) // 16
     base_f = total_fracts // kb.aic_cores
     rem_f = total_fracts % kb.aic_cores
     max_n = (base_f + (1 if rem_f > 0 else 0)) * 16
     min_n = base_f * 16
-    if max_n > BN_CAP:
+    if max_n > BN_CAP and BN_CAP > 0:
         waves_max = math.ceil(max_n / BN_CAP)
         if waves_max > 1:
             warnings.append(
@@ -268,6 +308,39 @@ def check_ub_usage(
     return (len(errs) == 0, total, kb.ub_bytes, errs)
 
 
+def _safe_int(val: Any, default: int = 0) -> int | None:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _infer_block_k_from_triton_code(code: str) -> int:
+    """Inspect source code directly so passing tile_spec={} cannot bypass the UB check."""
+    candidates: list[int] = []
+    for pat in (
+        r"BLOCK_K(?:\s*:\s*tl\.constexpr)?\s*=\s*(\d+)",
+        r"tl\.arange\(\s*0\s*,\s*(\d+)\s*\)",
+    ):
+        for m in re.finditer(pat, code):
+            candidates.append(int(m.group(1)))
+    return max(candidates) if candidates else 0
+
+
+_ZERO_SCALE_GUARD_RE = re.compile(
+    r"(?:"
+    r"tl\.where\s*\([^)]*(?:absmax|row_max|max_abs|scale|denom)[^)]*(?:==|<=|>|!=)\s*0(?:\.0)?"
+    r"|inv_scale\s*=\s*tl\.where\s*\("
+    r"|safe_scale\s*="
+    r"|tl\.maximum\s*\([^)]*(?:absmax|row_max|max_abs|scale)[^)]*,\s*1e-?\d+"
+    r"|(?:absmax|row_max|max_abs|scale)\s*\+\s*1e-?\d+"
+    r")",
+    re.IGNORECASE,
+)
+
+
 def static_lint_kernel_source(
     kb: HardwareKB,
     code: str,
@@ -287,15 +360,34 @@ def static_lint_kernel_source(
         return StaticKernelLintResult(False, backend, None, errors, warnings)
 
     if backend == "triton-ascend":
+        try:
+            ast.parse(code)
+        except SyntaxError as exc:
+            errors.append(f"Python/Triton syntax error at line {exc.lineno}: {exc.msg}")
+
         if "@triton.jit" not in code:
             errors.append("Triton-Ascend candidate must define at least one @triton.jit kernel.")
-        block_k = int(spec.get("BLOCK_K", spec.get("BK_L1", 0)) or 0)
-        block_m = int(spec.get("BLOCK_M", spec.get("BM", 1)) or 1)
-        stages = max(1, int(spec.get("num_stages", spec.get("L1B_STAGES", 1)) or 1))
-        # Approximate FP16+FP32 working footprint per SwiGLU/Norm-Quant tile in UB
-        # gate (fp16) + up (fp16) + act (fp32) + scratch (fp32) * stages => ~12..16B/elem
+        if "tl.program_id" not in code:
+            errors.append("Triton-Ascend kernel must index program blocks via tl.program_id(...).")
+
+        raw_bk = spec.get("BLOCK_K", spec.get("BK_L1"))
+        raw_bm = spec.get("BLOCK_M", spec.get("BM", 1))
+        raw_st = spec.get("num_stages", spec.get("L1B_STAGES", 1))
+        spec_bk = _safe_int(raw_bk, 0)
+        spec_bm = _safe_int(raw_bm, 1)
+        spec_st = _safe_int(raw_st, 1)
+        if spec_bk is None or spec_bm is None or spec_st is None:
+            errors.append("Non-integer tile_spec parameter(s) provided for Triton-Ascend kernel.")
+            spec_bk = spec_bk or 0
+            spec_bm = spec_bm or 1
+            spec_st = spec_st or 1
+
+        inferred_bk = _infer_block_k_from_triton_code(code)
+        block_k = max(spec_bk, inferred_bk)
+        block_m = max(1, spec_bm)
+        stages = max(1, spec_st)
         if block_k > 0:
-            elem_factor = int(spec.get("ub_bytes_per_elem", 14))
+            elem_factor = _safe_int(spec.get("ub_bytes_per_elem", 14), 14) or 14
             est_ub = block_m * block_k * elem_factor * min(stages, 2)
             usable = kb.ub_bytes - 8192
             if est_ub > kb.ub_bytes:
@@ -307,15 +399,11 @@ def static_lint_kernel_source(
                 warnings.append(
                     f"Triton UB near limit on {kb.arch_id}: estimated {est_ub // 1024}KB > safe {usable // 1024}KB."
                 )
-        if require_zero_scale_guard:
-            has_guard = bool(
-                re.search(r"tl\.where\s*\([^)]*(?:==|<=|>|!=)\s*0|safe_scale|1e-?12|max_abs\s*>\s*0|clamp|maximum\s*\(", code)
+        if require_zero_scale_guard and not _ZERO_SCALE_GUARD_RE.search(code):
+            errors.append(
+                "Missing explicit zero-scale guard (e.g., inv_scale = tl.where(row_max > 0.0, 127.0 / row_max, 0.0)) "
+                "for dynamic quantization kernel (bare tl.clamp on output does not prevent 0/0 NaN)."
             )
-            if not has_guard:
-                errors.append(
-                    "Missing explicit zero-scale guard (e.g., tl.where(abs_max == 0.0, 1.0, abs_max)) "
-                    "for dynamic quantization kernel (causes NaN/Inf on all-zero rows)."
-                )
         if "extract_slice" in code and block_k >= 4096:
             warnings.append("Using extract_slice with wide BLOCK_K >= 4096 often inflates UB pressure on dav-c220.")
 

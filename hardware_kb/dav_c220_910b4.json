@@ -1,6 +1,7 @@
 {
   "arch_id": "dav-c220",
-  "soc_examples": ["Ascend910B4", "Ascend910B3", "Ascend910B1", "Ascend910C_A3"],
+  "soc_examples": ["Ascend910B4"],
+  "sku_note": "Topology (20 AIC / 40 AIV / 32 GB HBM) and micro-probes are live-measured on Ascend 910B4. Other dav-c220 SKUs (e.g. 910B1/B2 with 24 AIC/64 GB, or dual-die 910C/Atlas A3 with 40-48 AIC/128 GB) share L1/L0/UB SRAM invariants but require SKU core-count & L2-cold ring recalibration.",
   "verified_on": {
     "soc": "Ascend910B4",
     "cann": "9.2.1",

@@ -2,9 +2,9 @@
 """One-click terminal walkthrough & 90s demo runner for AscendKernelForge.
 
 Supports:
-  1. Live Air-Gapped Domestic Open-Source LLM + NPU / Mock Runner:
+  1. Live Air-Gapped Domestic Open-Source LLM + Immutable NPU Harness:
        python3 scripts/demo_closed_loop.py --preset ollama --model qwen3-coder:30b --runner local
-       python3 scripts/demo_closed_loop.py --preset vllm --base-url http://10.0.0.8:8000/v1 --model DeepSeek-R1 --runner local
+       python3 scripts/demo_closed_loop.py --preset vllm --base-url http://10.0.0.8:8000/v1 --model DeepSeek-R1 --runner docker --docker-image ascend-cann:9.2.1
   2. Explicitly Badged Offline Simulation Demo (for CI & laptops without NPU/LLM):
        python3 scripts/demo_closed_loop.py --offline-demo
 """
@@ -24,6 +24,7 @@ if str(SRC_DIR) not in sys.path:
 from ascend_kernel_forge import (  # noqa: E402
     BUILTIN_OPERATOR_SPECS,
     DOMESTIC_LLM_PRESETS,
+    DockerNPURunner,
     EvolutionConfig,
     EvolutionEngine,
     LocalMockNPURunner,
@@ -71,7 +72,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preset", choices=[*sorted(DOMESTIC_LLM_PRESETS), "custom"], default="ollama")
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--model", default=None)
-    parser.add_argument("--runner", choices=["mock", "local", "ssh"], default="mock")
+    parser.add_argument("--allow-host", action="append", help="Allowlist internal intranet hostname under airgap_strict")
+    parser.add_argument("--no-airgap-strict", action="store_true")
+    parser.add_argument("--runner", choices=["mock", "local", "docker", "ssh"], default="mock")
+    parser.add_argument("--docker-image", default=None)
     parser.add_argument("--ssh-target", default=None)
     parser.add_argument("--max-gens", type=int, default=4)
     parser.add_argument("--output-dir", default="forge_runs/demo_run")
@@ -89,26 +93,25 @@ def main(argv: list[str] | None = None) -> int:
     if args.offline_demo or args.runner == "mock":
         print(
             st.yellow(
-                "  [NOTICE] Offline Simulation Mode Active — demonstrates exact static gate,\n"
+                "  [NOTICE] Offline Simulation Mode Active — exercises exact static gate,\n"
                 "           diagnoser self-repair, anti-cheat verifier & JSONL trajectory.\n"
                 "           Metrics below are SIMULATED, NOT live Ascend 910B4 silicon."
             )
         )
     print()
 
-    # Step 1: Air-gap security firewall verification
     print(st.cyan("[1/4] Air-Gap Intranet Security Firewall Check (Zero Overseas Cloud API Dependency)"))
     blocked_ok, blocked_reason = is_airgap_safe_url("https://api.openai.com/v1")
     print(f"  -> Probing https://api.openai.com/v1       : {st.red('BLOCKED') if not blocked_ok else 'ALLOWED'}")
     print(f"     {st.dim(blocked_reason)}")
     target_url = args.base_url or DOMESTIC_LLM_PRESETS.get(args.preset, {}).get("base_url", "http://127.0.0.1:11434/v1")
-    local_ok, local_reason = is_airgap_safe_url(target_url)
+    allowed_hosts = [h.strip() for h in (args.allow_host or []) if h.strip()]
+    local_ok, local_reason = is_airgap_safe_url(target_url, allowed_hosts)
     print(f"  -> Probing {target_url:<30}: {st.green('VERIFIED') if local_ok else st.red('BLOCKED')}")
     print(f"     {st.dim(local_reason)}")
     if args.pace > 0:
         time.sleep(args.pace)
 
-    # Step 2: Operator Spec & Silicon KB
     print()
     print(st.cyan("[2/4] Injecting PyTorch Operator Spec + Silicon Knowledge Base"))
     print(f"  -> Operator : {st.bold(spec.name)} ({spec.backend}) | Baseline: {spec.baseline_name}")
@@ -119,7 +122,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.pace > 0:
         time.sleep(args.pace)
 
-    # Step 3: Wire LLM + Runner + EvolutionEngine
     if args.offline_demo:
         llm = OfflineScriptedLLMClient(build_offline_demo_responses(args.operator), label=f"demo-{args.operator}")
     else:
@@ -127,13 +129,19 @@ def main(argv: list[str] | None = None) -> int:
             args.preset,
             model=args.model,
             base_url=args.base_url,
-            airgap_strict=True,
+            airgap_strict=not args.no_airgap_strict,
+            allowed_hosts=allowed_hosts,
         )
 
     if args.runner == "mock":
         runner = LocalMockNPURunner(backend=spec.backend)
     elif args.runner == "local":
         runner = LocalNPURunner()
+    elif args.runner == "docker":
+        if not args.docker_image:
+            print("ERROR: --docker-image required for --runner docker", file=sys.stderr)
+            return 2
+        runner = DockerNPURunner(image=args.docker_image)
     else:
         if not args.ssh_target:
             print("ERROR: --ssh-target required for --runner ssh", file=sys.stderr)
@@ -163,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
         if rec.metrics.get("geomean_speedup_vs_baseline"):
             print(
                 f"        l2_cold   : {st.green(str(rec.metrics['geomean_speedup_vs_baseline']) + 'x')} "
-                f"({rec.metrics.get('wins_vs_baseline', 0)}/{rec.metrics.get('count', 0)} shapes, q_diff=0)",
+                f"({rec.metrics.get('wins_vs_baseline', 0)}/{rec.metrics.get('count', 0)} shapes)",
                 flush=True,
             )
         if args.pace > 0:
@@ -181,9 +189,8 @@ def main(argv: list[str] | None = None) -> int:
     engine = EvolutionEngine(cfg, runner, llm_client=llm, on_generation=_on_gen)
     res = engine.run(REPO_ROOT)
 
-    # Step 4: Trajectory audit summary
     print()
-    print(st.cyan("[4/4] Reproducible Audit Trail & Live-Silicon Next Command"))
+    print(st.cyan("[4/4] Reproducible Audit Trail & Live-Silicon Command"))
     print(f"  -> Best Gen        : {res.best_generation} (score={res.best_score:.4f})")
     print(f"  -> Trajectory JSONL: {res.jsonl_path}")
     if res.jsonl_path and pathlib.Path(res.jsonl_path).exists():
@@ -194,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
             f"| runner_mode={last_obj.get('runner_mode')}"
         )
     print()
-    print(st.dim("  To run the EXACT same loop on live Ascend 910B4 + local Ollama/vLLM/SGLang:"))
+    print(st.dim("  To run on live Ascend 910B4 + local Ollama/vLLM/SGLang via immutable NPU harness:"))
     print(st.dim("    akf evolve --operator swiglu_quant --preset ollama --model qwen3-coder:30b --runner local"))
     return 0 if res.best_generation is not None else 1
 

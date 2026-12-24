@@ -3,11 +3,17 @@
 Supports zero-dependency OpenAI-compatible HTTP calls directly to self-hosted
 domestic open-source models (DeepSeek-R1/V3, Qwen3-Coder, Qwen2.5-Coder) served
 via Ollama, vLLM, or SGLang on localhost or private intranet endpoints.
-Includes an optional strict air-gap firewall (`airgap_strict=True`) that
-refuses any public/overseas cloud API endpoint before sending a byte.
+
+Security hardening (`airgap_strict=True`):
+  - Blocks non-loopback / non-RFC1918 public hosts before sending a byte;
+  - Installs a dedicated `ProxyHandler({})` + `_NoRedirectHandler` opener so
+    `HTTP_PROXY`/`HTTPS_PROXY` env vars and HTTP 3xx redirects cannot exfiltrate traffic;
+  - Never auto-forwards `OPENAI_API_KEY` over plaintext HTTP to local servers
+    (only uses explicit `api_key=` or `AKF_LLM_API_KEY`).
 """
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import os
@@ -37,7 +43,7 @@ DOMESTIC_LLM_PRESETS: dict[str, dict[str, str]] = {
     },
 }
 
-_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_THINK_PAIR_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 _PRIVATE_SUFFIXES = (".local", ".internal", ".lan", ".corp", ".intranet")
 
@@ -49,6 +55,15 @@ class LLMClient(Protocol):
     airgap_verified: bool
 
     def complete(self, system_prompt: str, user_prompt: str) -> str: ...
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Blocks HTTP 3xx redirects under strict air-gap mode to prevent SSRF/exfiltration."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise PermissionError(
+            f"Blocked HTTP {code} redirect to '{newurl}' under airgap_strict=True."
+        )
 
 
 def is_airgap_safe_url(base_url: str, allowed_hosts: Sequence[str] = ()) -> tuple[bool, str]:
@@ -83,7 +98,7 @@ def is_airgap_safe_url(base_url: str, allowed_hosts: Sequence[str] = ()) -> tupl
 
 
 def strip_thinking_blocks(text: str) -> tuple[str, int]:
-    """Remove DeepSeek-R1 / Qwen3 `<think>...</think>` blocks and return (cleaned_text, removed_chars)."""
+    """Remove DeepSeek-R1 / Qwen3 `<think>...</think>` AND prompt-injected unclosed `...</think>` prefixes."""
     removed = 0
 
     def _repl(match: re.Match[str]) -> str:
@@ -91,12 +106,20 @@ def strip_thinking_blocks(text: str) -> tuple[str, int]:
         removed += len(match.group(0))
         return ""
 
-    cleaned = _THINK_RE.sub(_repl, text).strip()
-    return cleaned, removed
+    cleaned = _THINK_PAIR_RE.sub(_repl, text)
+
+    # Handle chat templates that inject opening `<think>` in the prompt so completion only has `</think>`
+    close_idx = cleaned.lower().find("</think>")
+    if close_idx != -1:
+        end = close_idx + len("</think>")
+        removed += end
+        cleaned = cleaned[end:]
+
+    return cleaned.strip(), removed
 
 
 def extract_json_object(raw_text: str) -> tuple[dict[str, Any], int]:
-    """Robustly parse a JSON object emitted by DeepSeek-R1 / Qwen3 / OpenAI-compatible models."""
+    """Robustly parse the final JSON object emitted by DeepSeek-R1 / Qwen3 / OpenAI-compatible models."""
     cleaned, think_chars = strip_thinking_blocks(raw_text)
 
     # 1. Direct JSON
@@ -107,8 +130,9 @@ def extract_json_object(raw_text: str) -> tuple[dict[str, Any], int]:
     except json.JSONDecodeError:
         pass
 
-    # 2. Fenced ```json ... ```
-    for match in _JSON_FENCE_RE.finditer(cleaned):
+    # 2. Fenced ```json ... ``` (prefer the last valid fenced JSON block)
+    fenced_matches = list(_JSON_FENCE_RE.finditer(cleaned))
+    for match in reversed(fenced_matches):
         try:
             parsed = json.loads(match.group(1))
             if isinstance(parsed, dict):
@@ -116,28 +140,35 @@ def extract_json_object(raw_text: str) -> tuple[dict[str, Any], int]:
         except json.JSONDecodeError:
             continue
 
-    # 3. Balanced outer brace scan
+    # 3. Balanced outer brace scan (prefer dicts that look like a CandidateProposal)
     decoder = json.JSONDecoder()
-    for idx, ch in enumerate(cleaned):
-        if ch != "{":
+    dicts: list[dict[str, Any]] = []
+    idx = 0
+    while idx < len(cleaned):
+        if cleaned[idx] != "{":
+            idx += 1
             continue
         try:
-            parsed, _ = decoder.raw_decode(cleaned[idx:])
+            parsed, end_offset = decoder.raw_decode(cleaned[idx:])
             if isinstance(parsed, dict):
-                return parsed, think_chars
+                dicts.append(parsed)
+                idx += max(1, end_offset)
+                continue
         except json.JSONDecodeError:
-            continue
+            pass
+        idx += 1
+
+    for cand in reversed(dicts):
+        if "kernel_code" in cand or "tile_spec" in cand:
+            return cand, think_chars
+    if dicts:
+        return dicts[-1], think_chars
 
     raise ValueError(f"Could not extract valid JSON object from LLM response (len={len(raw_text)}).")
 
 
 class OpenAICompatibleLLMClient:
-    """Zero-dependency OpenAI-compatible client for domestic self-hosted open-source models.
-
-    Works seamlessly with Ollama (`http://127.0.0.1:11434/v1`), vLLM (`:8000/v1`),
-    and SGLang (`:30000/v1`) serving DeepSeek-R1/V3 or Qwen3-Coder with zero
-    dependency on overseas cloud APIs.
-    """
+    """Zero-dependency OpenAI-compatible client for domestic self-hosted open-source models."""
 
     def __init__(
         self,
@@ -149,7 +180,8 @@ class OpenAICompatibleLLMClient:
         allowed_hosts: Sequence[str] = (),
         require_api_key: bool = False,
         temperature: float = 0.2,
-        timeout_sec: int = 120,
+        max_tokens: int = 4096,
+        timeout_sec: int = 300,
         max_retries: int = 2,
         extra_headers: dict[str, str] | None = None,
     ):
@@ -159,15 +191,19 @@ class OpenAICompatibleLLMClient:
         self.allowed_hosts = tuple(allowed_hosts)
         self.require_api_key = require_api_key
         self.temperature = temperature
+        self.max_tokens = max_tokens
         self.timeout_sec = timeout_sec
         self.max_retries = max_retries
         self.extra_headers = dict(extra_headers or {})
         self.is_simulated = False
+        self.last_reasoning_chars = 0
+        self.last_finish_reason = ""
 
-        # Resolve API key opportunistically; local Ollama/vLLM/SGLang need no key.
-        self.api_key = api_key if api_key is not None else (
-            os.environ.get("AKF_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY") or ""
-        )
+        # Never auto-leak OPENAI_API_KEY over plaintext HTTP to localhost/intranet!
+        if api_key is not None:
+            self.api_key = api_key
+        else:
+            self.api_key = os.environ.get("AKF_LLM_API_KEY", "")
 
         safe, reason = is_airgap_safe_url(self.base_url, self.allowed_hosts)
         self.airgap_verified = safe
@@ -185,7 +221,8 @@ class OpenAICompatibleLLMClient:
         airgap_strict: bool = True,
         allowed_hosts: Sequence[str] = (),
         temperature: float = 0.2,
-        timeout_sec: int = 120,
+        max_tokens: int = 4096,
+        timeout_sec: int = 300,
     ) -> "OpenAICompatibleLLMClient":
         key = preset.strip().lower()
         if key not in DOMESTIC_LLM_PRESETS and not base_url:
@@ -202,8 +239,15 @@ class OpenAICompatibleLLMClient:
             airgap_strict=airgap_strict,
             allowed_hosts=allowed_hosts,
             temperature=temperature,
+            max_tokens=max_tokens,
             timeout_sec=timeout_sec,
         )
+
+    def _build_opener(self) -> urllib.request.OpenerDirector:
+        if self.airgap_strict:
+            # Disable HTTP_PROXY/HTTPS_PROXY env overrides AND block 3xx redirects!
+            return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+        return urllib.request.build_opener()
 
     def complete(self, system_prompt: str, user_prompt: str) -> str:
         safe, reason = is_airgap_safe_url(self.base_url, self.allowed_hosts)
@@ -221,6 +265,7 @@ class OpenAICompatibleLLMClient:
                     {"role": "user", "content": user_prompt},
                 ],
                 "temperature": self.temperature,
+                "max_tokens": self.max_tokens,
             }
         ).encode("utf-8")
         headers = {"Content-Type": "application/json", **self.extra_headers}
@@ -228,13 +273,32 @@ class OpenAICompatibleLLMClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         url = f"{self.base_url}/chat/completions"
+        opener = self._build_opener()
         last_err: Exception | None = None
         for attempt in range(self.max_retries + 1):
             req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                with opener.open(req, timeout=self.timeout_sec) as resp:
                     body = json.loads(resp.read().decode("utf-8"))
-                return str(body["choices"][0]["message"]["content"])
+                choice = body["choices"][0]
+                self.last_finish_reason = str(choice.get("finish_reason") or "")
+                msg = choice.get("message") or {}
+                reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
+                self.last_reasoning_chars = len(reasoning) if isinstance(reasoning, str) else 0
+                content = msg.get("content")
+                if content is None:
+                    content = ""
+                text = str(content)
+                if reasoning and "<think>" not in text:
+                    # Preserve reasoning length accounting cleanly in unified parser
+                    text = f"<think>{reasoning}</think>\n{text}"
+                if self.last_finish_reason == "length" and not text.rstrip().endswith("}"):
+                    raise RuntimeError(
+                        f"LLM response truncated at max_tokens={self.max_tokens} (finish_reason='length')."
+                    )
+                return text
+            except PermissionError:
+                raise
             except urllib.error.HTTPError as exc:
                 last_err = exc
                 if exc.code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
@@ -242,7 +306,7 @@ class OpenAICompatibleLLMClient:
                     continue
                 detail = exc.read().decode("utf-8", errors="replace")[:400]
                 raise RuntimeError(f"LLM endpoint HTTP {exc.code} at {url}: {detail}") from exc
-            except (urllib.error.URLError, TimeoutError) as exc:
+            except (urllib.error.URLError, TimeoutError, http.client.HTTPException, ConnectionResetError) as exc:
                 last_err = exc
                 if attempt < self.max_retries:
                     time.sleep(0.5 * (2**attempt))

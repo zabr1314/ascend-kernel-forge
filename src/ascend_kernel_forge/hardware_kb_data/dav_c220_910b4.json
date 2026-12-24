@@ -1,0 +1,116 @@
+{
+  "arch_id": "dav-c220",
+  "soc_examples": ["Ascend910B4"],
+  "sku_note": "Topology (20 AIC / 40 AIV / 32 GB HBM) and micro-probes are live-measured on Ascend 910B4. Other dav-c220 SKUs (e.g. 910B1/B2 with 24 AIC/64 GB, or dual-die 910C/Atlas A3 with 40-48 AIC/128 GB) share L1/L0/UB SRAM invariants but require SKU core-count & L2-cold ring recalibration.",
+  "verified_on": {
+    "soc": "Ascend910B4",
+    "cann": "9.2.1",
+    "torch": "2.9.0",
+    "torch_npu": "2.9.0",
+    "date": "2026-12-23"
+  },
+  "topology": {
+    "aic_cores": 20,
+    "aiv_cores": 40,
+    "aiv_per_aic_ratio": 2,
+    "system_cycle_mhz": 50.0,
+    "l2_cache_mb": 192,
+    "hbm_gb": 32,
+    "cacheline_bytes": 64,
+    "min_access_granularity_bytes": 32
+  },
+  "sram_bytes": {
+    "l1": 524288,
+    "ub": 196608,
+    "l0a_total": 65536,
+    "l0a_bank": 32768,
+    "l0b_total": 65536,
+    "l0b_bank": 32768,
+    "l0c": 131072
+  },
+  "programming_model": {
+    "simd_vector": true,
+    "simt_vector": false,
+    "direct_cube_to_ub": false,
+    "native_fp8": false,
+    "native_fp4": false,
+    "fractal_m": 16,
+    "fractal_n": 16,
+    "fractal_k_fp16": 16
+  },
+  "measured_microprobes_us": {
+    "empty_aiv_1": 1.25,
+    "empty_aiv_40": 4.64,
+    "empty_aic_20": 2.54,
+    "empty_serial_aiv1_aic20": 3.08,
+    "empty_dual_stream_aiv1_aic20": 3.82,
+    "empty_serial_aiv40_aic20": 6.51,
+    "empty_dual_stream_aiv40_aic20": 6.75,
+    "empty_mix_20": 9.17,
+    "empty_mix_20_syncall_false": 11.69,
+    "empty_mix_20_syncall_true_ccflag_0x2": 11.35,
+    "hw_ccflag_0x2_in_kernel_handoff_us": 0.29
+  },
+  "hard_invariants": [
+    {
+      "id": "L1_512KB_LIMIT",
+      "severity": "fatal",
+      "rule": "On Ascend 910B4, L1 SRAM is 512 KB (0x80000), NOT 1 MB. Always enforce compile-time static_assert(L1A_bytes + L1B_bytes <= 512 * 1024)."
+    },
+    {
+      "id": "L0_DUAL_BANK_32KB",
+      "severity": "fatal",
+      "rule": "L0A and L0B (64 KB each) are physically dual-banked at 32 KB (0x0 and 0x8000). Overlapped LoadData + Mmad ping-pong slots MUST be spaced by 32768 bytes (16384 halfs), otherwise hardware raises error 507015 (L0A read/write conflict)."
+    },
+    {
+      "id": "STATIC_UNROLL_EVENT_ID",
+      "severity": "fatal",
+      "rule": "Statically unroll L0A/L0B ping-pong inner loops by 2 with compile-time EVENT_ID3 / EVENT_ID4 constants; dynamic runtime event selection causes bisheng to emit dynamic-register SET_FLAG instructions and race L0A."
+    },
+    {
+      "id": "CUBE_SMALL_TILE_ERRATUM",
+      "severity": "fatal",
+      "rule": "When (BM / 16) * (BN / 16) < 10, insert AscendC::PipeBarrier<PIPE_M>() immediately after AscendC::Mmad before SetFlag<HardEvent::M_MTE1>()."
+    },
+    {
+      "id": "SYNCALL_SCOPE",
+      "severity": "fatal",
+      "rule": "Zero-argument AscendC::SyncAll<true>() only works inside FFTS+ MIX tasks (KERNEL_TYPE_MIX_AIC_1_2); calling it inside KERNEL_TYPE_AIV_ONLY hangs indefinitely."
+    },
+    {
+      "id": "MIX_MTE3_BEFORE_SYNCALL",
+      "severity": "fatal",
+      "rule": "Inside MIX_AIC_1_2, always issue SetFlag/WaitFlag<MTE3_S> before scalar SyncAll<true>() + CrossCoreSetFlag<0x2, PIPE_MTE3> so all AIV MTE3 stores drain to coherent L2 before notifying AIC."
+    },
+    {
+      "id": "SINGLE_TASK_TYPE_PER_TU",
+      "severity": "fatal",
+      "rule": "Do not mix KERNEL_TYPE_AIV_ONLY, KERNEL_TYPE_AIC_ONLY, and KERNEL_TYPE_MIX_AIC_1_2 in the same .cpp translation unit; keep one task type per .cpp file."
+    },
+    {
+      "id": "DCCI_COHERENCE_STORM",
+      "severity": "perf_critical",
+      "rule": "In dual-stream PDL, never spin-poll gm_dcci in a tight loop across 20 AIC cores and never use serial gm_dcci loops on AIV; use 1-shot MTE2/MTE3 burst on AIV and ~64-iter scalar backoff (~0.15 us) on AIC to avoid 3x AIV slowdown from L2 coherence directory saturation."
+    },
+    {
+      "id": "ZERO_EPOCH_IDLE_CORE_CLEAR",
+      "severity": "correctness",
+      "rule": "All 20 AIC cores MUST consume & self-clear their private 64B cacheline flag[bid*16] (or CrossCoreWaitFlag in MIX) BEFORE returning early when my_n_total == 0 (N < 320)."
+    },
+    {
+      "id": "DUAL_STREAM_VS_MIX_CROSSOVER",
+      "severity": "architecture",
+      "rule": "On dav-c220, single-op MIX_AIC_1_2 pays +4.60 to +7.53 us FFTS+ launch/sync overhead over true dual-stream AIV||AIC. Use Zero-Epoch Dual-Stream PDL for single Producer-Consumer pairs; reserve MIX_AIC_1_2 + CrossCoreSetFlag<0x2> for multi-stage persistent super-kernels with multiple AIV<->AIC handoffs."
+    },
+    {
+      "id": "FRACTAL_N_BALANCE_20_CORES",
+      "severity": "perf_critical",
+      "rule": "Partition N across all 20 AIC cores by 16-col fractals (e.g. N=4096 -> 16*208 + 4*192) instead of fixed BN=128 (which creates a 2-wave 256 vs 128 tail)."
+    },
+    {
+      "id": "WIDE_K_HBM_BURST_AND_L1A_DOUBLE_BUFFER",
+      "severity": "perf_critical",
+      "rule": "For wide K >= 5120 (10-16 KB row stride in W), BK_L1=512 (1024B HBM bursts) cuts L2-cold GEMM latency by 7-9 us vs BK_L1=256 — ONLY when BOTH L1A_STAGES=2 and L1B_STAGES>=2 fit in 512 KB (e.g. M <= 32, BN=208 -> 480 KB). Never degrade L1A to single-buffered (L1A_STAGES=1) at M >= 64, which stalls MTE1 by 5-11 us."
+    }
+  ]
+}

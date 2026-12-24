@@ -1,9 +1,10 @@
-"""Anti-Cheat Benchmark Log Parser & Verification Gate for AscendKernelForge."""
+"""Anti-Cheat Benchmark Log & Structured Harness Result Verifier for AscendKernelForge."""
 from __future__ import annotations
 
 import math
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass
@@ -21,15 +22,15 @@ class ShapeBenchRow:
 
     @property
     def pdl_vs_serial_pct(self) -> float:
-        return (self.serial_us - self.pdl_us) / self.serial_us * 100.0
+        return (self.serial_us - self.pdl_us) / self.serial_us * 100.0 if self.serial_us > 0 else 0.0
 
     @property
     def pdl_vs_out_pct(self) -> float:
-        return (self.aclnn_out_us - self.pdl_us) / self.aclnn_out_us * 100.0
+        return (self.aclnn_out_us - self.pdl_us) / self.aclnn_out_us * 100.0 if self.aclnn_out_us > 0 else 0.0
 
     @property
     def pdl_vs_nz_pct(self) -> float | None:
-        if self.aclnn_nz_us is None:
+        if self.aclnn_nz_us is None or self.aclnn_nz_us <= 0:
             return None
         return (self.aclnn_nz_us - self.pdl_us) / self.aclnn_nz_us * 100.0
 
@@ -66,16 +67,27 @@ class AntiCheatPolicy:
 
 @dataclass
 class SingleOpAntiCheatPolicy:
-    """Strict anti-cheat policy for Triton-Ascend / Ascend C single-operator benchmarks (e.g. swiglu_quant)."""
+    """Strict anti-cheat policy for Triton-Ascend / Ascend C single-operator benchmarks (e.g. swiglu_quant).
+
+    Note: `max_q_diff` defaults to 1 to match live Ascend 910B4 Triton FP32 reciprocal rounding
+    (as measured on PR #28168); set `max_q_diff=0` when requiring bit-exact Ascend C parity.
+    """
 
     max_abs_err: float = 1e-2
-    max_q_diff: int = 0
+    max_q_diff: int = 1
     require_mutated_replays: bool = True
     require_zero_row_guard: bool = True
     require_wide_k_edge_case: bool = True
     require_l2_cold: bool = True
     min_shapes: int = 3
     forbid_nan: bool = True
+
+
+def _safe_geomean_ratios(pairs: list[tuple[float, float]]) -> float:
+    valid = [(num, den) for num, den in pairs if num > 0.0 and den > 0.0]
+    if not valid:
+        return 0.0
+    return math.exp(sum(math.log(num / den) for num, den in valid) / len(valid))
 
 
 @dataclass
@@ -95,16 +107,15 @@ class VerificationReport:
     violations: list[str] = field(default_factory=list)
 
     def summarize(self, regime: str = "L2-COLD") -> dict[str, float | int]:
-        sub = [r for r in self.rows if r.regime == regime]
+        sub = [r for r in self.rows if r.regime == regime and r.pdl_us > 0]
         if sub:
-            win_out = sum(1 for r in sub if r.pdl_us < r.aclnn_out_us)
-            win_nz = sum(1 for r in sub if r.aclnn_nz_us is not None and r.pdl_us < r.aclnn_nz_us)
-            win_ser = sum(1 for r in sub if r.pdl_us < r.serial_us)
-            win_mix = sum(1 for r in sub if r.pdl_us < r.mix_us)
-            gm_out = math.exp(sum(math.log(r.aclnn_out_us / r.pdl_us) for r in sub) / len(sub))
-            nz_rows = [r for r in sub if r.aclnn_nz_us is not None]
-            gm_nz = math.exp(sum(math.log(r.aclnn_nz_us / r.pdl_us) for r in nz_rows) / len(nz_rows)) if nz_rows else 0.0
-            gm_ser = math.exp(sum(math.log(r.serial_us / r.pdl_us) for r in sub) / len(sub))
+            win_out = sum(1 for r in sub if r.aclnn_out_us > 0 and r.pdl_us < r.aclnn_out_us)
+            win_nz = sum(1 for r in sub if r.aclnn_nz_us is not None and r.aclnn_nz_us > 0 and r.pdl_us < r.aclnn_nz_us)
+            win_ser = sum(1 for r in sub if r.serial_us > 0 and r.pdl_us < r.serial_us)
+            win_mix = sum(1 for r in sub if r.mix_us > 0 and r.pdl_us < r.mix_us)
+            gm_out = _safe_geomean_ratios([(r.aclnn_out_us, r.pdl_us) for r in sub])
+            gm_nz = _safe_geomean_ratios([(r.aclnn_nz_us, r.pdl_us) for r in sub if r.aclnn_nz_us is not None])
+            gm_ser = _safe_geomean_ratios([(r.serial_us, r.pdl_us) for r in sub])
             return {
                 "count": len(sub),
                 "pdl_wins_vs_aclnn_out": win_out,
@@ -116,11 +127,11 @@ class VerificationReport:
                 "geomean_pure_overlap_vs_serial": round(gm_ser, 4),
             }
 
-        sop = [r for r in self.single_op_rows if r.regime == regime]
+        sop = [r for r in self.single_op_rows if r.regime == regime and r.baseline_us > 0 and r.candidate_us > 0]
         if not sop:
             return {"count": 0}
         wins = sum(1 for r in sop if r.candidate_us < r.baseline_us)
-        gm_sp = math.exp(sum(math.log(r.baseline_us / r.candidate_us) for r in sop) / len(sop))
+        gm_sp = _safe_geomean_ratios([(r.baseline_us, r.candidate_us) for r in sop])
         min_sp = min(r.speedup for r in sop)
         max_sp = max(r.speedup for r in sop)
         return {
@@ -144,11 +155,23 @@ _SINGLE_OP_ROW_RE = re.compile(
     r"^\s*OP_BENCH\s+(L2-HOT|L2-COLD)\s+shape=([^\s|]+)\s*\|\s*baseline_us=([0-9.]+)\s*\|\s*"
     r"candidate_us=([0-9.]+)\s*\|\s*max_abs_err=([0-9.eE+-]+)(?:\s*\|\s*q_diff=(\d+))?"
 )
-_WIDE_K_RE = re.compile(r"(?:K\s*=\s*|,\s*)(?:5120|7168|8192|12288|16384)\b")
+# Match actual numeric failure NaN/Inf, avoiding benign phrases like "zero NaN" or "NaN-free"
+_BAD_NAN_INF_RE = re.compile(
+    r"(?:err|val|max_abs_err|scale|output|serial|pdl|mix)\s*=\s*(?:nan|inf|-inf)\b"
+    r"|MISMATCH[^\n]*\b(?:nan|inf)\b"
+    r"|contains\s+(?:nan|inf)\b"
+    r"|(?<!no\s)(?<!zero\s)(?<!without\s)\bnan\b(?!-?free|-?safe|\s*guard|\s*fix|\s*check)",
+    re.IGNORECASE,
+)
+
+
+def _shape_has_wide_k(shape_label: str) -> bool:
+    dims = [int(x) for x in re.findall(r"\d+", shape_label)]
+    return bool(dims) and dims[-1] > 4096
 
 
 def parse_benchmark_log(log_text: str) -> VerificationReport:
-    """Parse a verbatim AscendKernelForge / run_bench.py log."""
+    """Parse a verbatim AscendKernelForge / run_bench.py or immutable harness log."""
     probes: dict[str, float] = {}
     rows: list[ShapeBenchRow] = []
     single_op_rows: list[SingleOpBenchRow] = []
@@ -196,7 +219,7 @@ def parse_benchmark_log(log_text: str) -> VerificationReport:
             q_diff = int(sm.group(6)) if sm.group(6) is not None else 0
             max_err = max(max_err, err_val)
             max_q_diff = max(max_q_diff, q_diff)
-            if _WIDE_K_RE.search(shape_lbl):
+            if _shape_has_wide_k(shape_lbl):
                 wide_k_ok = True
             single_op_rows.append(
                 SingleOpBenchRow(
@@ -252,8 +275,8 @@ def verify_benchmark_log(log_text: str, policy: AntiCheatPolicy | None = None) -
     rep = parse_benchmark_log(log_text)
     violations: list[str] = []
 
-    if pol.forbid_nan and re.search(r"\berr=nan\b|\bnan\b", log_text, re.IGNORECASE):
-        violations.append("Log contains NaN values.")
+    if pol.forbid_nan and _BAD_NAN_INF_RE.search(log_text):
+        violations.append("Log contains NaN/Inf values.")
     if rep.correctness_shapes == 0:
         violations.append("No correctness PASS lines parsed.")
     if rep.max_observed_abs_err > pol.max_abs_err:
@@ -266,6 +289,8 @@ def verify_benchmark_log(log_text: str, policy: AntiCheatPolicy | None = None) -
         violations.append("Missing K > 4096 streaming-L1A edge-case verification.")
     if pol.require_l2_cold and not any(r.regime == "L2-COLD" for r in rep.rows):
         violations.append("Missing L2-COLD (>320 MB distinct weight ring) benchmark section.")
+    if any(r.pdl_us <= 0 or r.aclnn_out_us <= 0 for r in rep.rows):
+        violations.append("Invalid non-positive latency (<= 0 us) detected in benchmark rows.")
     if pol.require_aclnn_nz and not rep.nz_baseline_enabled:
         violations.append("FRACTAL_NZ (format=29) aclnnNZ baseline was not verified/enabled.")
     if pol.require_aclnn_out and not rep.rows:
@@ -282,12 +307,19 @@ def verify_single_op_log(log_text: str, policy: SingleOpAntiCheatPolicy | None =
     rep = parse_benchmark_log(log_text)
     violations: list[str] = []
 
-    if pol.forbid_nan and re.search(r"\berr=nan\b|\bnan\b|\binf\b", log_text, re.IGNORECASE):
+    if pol.forbid_nan and _BAD_NAN_INF_RE.search(log_text):
         violations.append("Log contains NaN/Inf values.")
-    if len(rep.single_op_rows) < pol.min_shapes:
+    cold_rows = [r for r in rep.single_op_rows if r.regime == "L2-COLD"]
+    if pol.require_l2_cold and len(cold_rows) < pol.min_shapes:
+        violations.append(
+            f"Only {len(cold_rows)} L2-COLD OP_BENCH rows parsed (minimum {pol.min_shapes} L2-COLD shapes required)."
+        )
+    elif len(rep.single_op_rows) < pol.min_shapes:
         violations.append(
             f"Only {len(rep.single_op_rows)} OP_BENCH rows parsed (minimum {pol.min_shapes} shapes required)."
         )
+    if any(r.baseline_us <= 0 or r.candidate_us <= 0 for r in rep.single_op_rows):
+        violations.append("Invalid non-positive latency (<= 0 us) detected in single-op benchmark rows.")
     if rep.max_observed_abs_err > pol.max_abs_err:
         violations.append(f"max_abs_err={rep.max_observed_abs_err:.2e} exceeds threshold {pol.max_abs_err:.2e}.")
     if rep.max_observed_q_diff > pol.max_q_diff:
@@ -297,10 +329,79 @@ def verify_single_op_log(log_text: str, policy: SingleOpAntiCheatPolicy | None =
     if pol.require_zero_row_guard and not rep.zero_row_verified:
         violations.append("Missing all-zero row zero-scale guard PASS verification.")
     if pol.require_wide_k_edge_case and not rep.k_gt_4096_verified:
-        violations.append("Missing wide-K (>4096, e.g. K=8192/12288) UB-safe shape verification.")
-    if pol.require_l2_cold and not any(r.regime == "L2-COLD" for r in rep.single_op_rows):
-        violations.append("Missing L2-COLD distinct-buffer benchmark rows.")
+        violations.append("Missing wide-K (>4096) UB-safe shape verification.")
 
     rep.violations = violations
     rep.passed_anti_cheat = len(violations) == 0
     return rep
+
+
+def verify_structured_harness_result(
+    result: dict[str, Any],
+    policy: SingleOpAntiCheatPolicy | None = None,
+) -> VerificationReport:
+    """Verify machine-generated JSON output written directly by an immutable framework-owned harness.
+
+    Cannot be spoofed by untrusted LLM stdout prints.
+    """
+    pol = policy or SingleOpAntiCheatPolicy()
+    rows: list[SingleOpBenchRow] = []
+    max_err = 0.0
+    max_q_diff = 0
+    wide_k_ok = False
+    violations: list[str] = []
+
+    if result.get("harness_contract") != "akf_immutable_harness_v1":
+        violations.append("Missing immutable framework harness signature (akf_immutable_harness_v1).")
+    if result.get("has_nan_or_inf") and pol.forbid_nan:
+        violations.append("Harness detected NaN/Inf in candidate output tensors.")
+
+    for item in result.get("rows", []):
+        row = SingleOpBenchRow(
+            regime=str(item.get("regime", "L2-COLD")),
+            shape_label=str(item.get("shape", "")),
+            baseline_us=float(item.get("baseline_us", 0.0)),
+            candidate_us=float(item.get("candidate_us", 0.0)),
+            max_abs_err=float(item.get("max_abs_err", 0.0)),
+            q_diff=int(item.get("q_diff", 0)),
+        )
+        max_err = max(max_err, row.max_abs_err)
+        max_q_diff = max(max_q_diff, row.q_diff)
+        if _shape_has_wide_k(row.shape_label):
+            wide_k_ok = True
+        rows.append(row)
+
+    mutated_ok = bool(result.get("mutated_replays_passed", False))
+    zero_row_ok = bool(result.get("zero_row_passed", False))
+    cold_rows = [r for r in rows if r.regime == "L2-COLD"]
+
+    if pol.require_l2_cold and len(cold_rows) < pol.min_shapes:
+        violations.append(
+            f"Only {len(cold_rows)} L2-COLD rows verified (minimum {pol.min_shapes} required)."
+        )
+    if any(r.baseline_us <= 0 or r.candidate_us <= 0 for r in rows):
+        violations.append("Invalid non-positive latency (<= 0 us) detected.")
+    if max_err > pol.max_abs_err:
+        violations.append(f"max_abs_err={max_err:.2e} exceeds threshold {pol.max_abs_err:.2e}.")
+    if max_q_diff > pol.max_q_diff:
+        violations.append(f"max_q_diff={max_q_diff} exceeds threshold {pol.max_q_diff}.")
+    if pol.require_mutated_replays and not mutated_ok:
+        violations.append("50x mutated-input reused-address replay check failed or missing.")
+    if pol.require_zero_row_guard and not zero_row_ok:
+        violations.append("All-zero row zero-scale guard check failed or missing.")
+    if pol.require_wide_k_edge_case and not wide_k_ok:
+        violations.append("Wide-K (>4096) shape check missing.")
+
+    return VerificationReport(
+        passed_anti_cheat=len(violations) == 0,
+        correctness_shapes=len(rows),
+        max_observed_abs_err=max_err,
+        mutated_replays_verified=mutated_ok,
+        n_lt_320_verified=False,
+        k_gt_4096_verified=wide_k_ok,
+        nz_baseline_enabled=False,
+        single_op_rows=rows,
+        zero_row_verified=zero_row_ok,
+        max_observed_q_diff=max_q_diff,
+        violations=violations,
+    )

@@ -102,6 +102,26 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         ),
     ),
     (
+        re.compile(r"static_assert\s+failed", re.IGNORECASE),
+        DiagnosticFinding(
+            code="STATIC_ASSERT_FAILED",
+            severity="fatal",
+            summary="Compile-time static_assert invariant failed inside Ascend C kernel.",
+            root_cause="Tile dimensions or buffer bytes violated an explicit compile-time SRAM/alignment static_assert.",
+            recommended_patch="Read the failing static_assert expression in the compiler stderr tail and adjust BM/BN/BK_L1/stages accordingly.",
+        ),
+    ),
+    (
+        re.compile(r"CMake Error|error:\s+[^\n]+(?:was not declared|expected|undeclared|cannot convert)|bisheng.*error:", re.IGNORECASE),
+        DiagnosticFinding(
+            code="CMAKE_OR_BISHENG_BUILD_ERROR",
+            severity="fatal",
+            summary="CMake or bisheng/Ascend C C++ compilation failed.",
+            root_cause="Missing header/symbol, template type mismatch, or syntax error in generated Ascend C source.",
+            recommended_patch="Inspect the exact line number and symbol in the raw compiler stderr tail and patch the C++ code cleanly.",
+        ),
+    ),
+    (
         re.compile(r"CompilationError|Failed to compile.*triton|triton\.runtime\.errors", re.IGNORECASE),
         DiagnosticFinding(
             code="TRITON_COMPILATION_ERROR",
@@ -112,6 +132,16 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
                 "Replace unsupported ops with explicit tl.load/tl.store + FP32 math, keep block sizes power-of-2 "
                 "or 16-aligned, and guard NPU-specific extension calls behind capability checks."
             ),
+        ),
+    ),
+    (
+        re.compile(r"Traceback \(most recent call last\)|(?:SyntaxError|NameError|TypeError|AttributeError|ImportError):", re.IGNORECASE),
+        DiagnosticFinding(
+            code="PYTHON_RUNTIME_TRACEBACK",
+            severity="fatal",
+            summary="Python/Triton candidate raised a host-side exception during import or launch.",
+            root_cause="Syntax error, undefined identifier, wrong launch signature, or missing import in candidate module.",
+            recommended_patch="Check the traceback in the raw stderr tail and ensure the module exposes the exact harness entrypoint contract.",
         ),
     ),
     (
@@ -142,18 +172,28 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
     ),
     (
         re.compile(
-            r"zero[- ]scale\s*(?:fail|error|nan|inf|violation)|scale\s*==\s*0\.0|inf in quant|q_diff\s*(?:!=|>)\s*0|q_diff\s*=\s*[1-9]\d*",
+            r"zero[- ]scale\s*(?:fail|error|nan|inf|violation)|scale\s*==\s*0\.0.*(?:nan|inf|fail)|inf in quant|q_diff\s*(?:!=|>)\s*1|q_diff\s*=\s*(?:[2-9]|\d{2,})",
             re.IGNORECASE,
         ),
         DiagnosticFinding(
             code="QUANT_SCALE_OR_BITEXACT_FAIL",
             severity="correctness",
-            summary="Dynamic quantization produced zero-scale NaN/Inf or non-zero q_diff vs reference.",
-            root_cause="All-zero activation row divided by 0.0, or reciprocal rounding diverged from FP32 spec.",
+            summary="Dynamic quantization produced zero-scale NaN/Inf or excessive q_diff (> 1 LSB) vs reference.",
+            root_cause="All-zero activation row divided by 0.0, missing scale store, or quantization math diverged from FP32 spec.",
             recommended_patch=(
-                "Add explicit zero-scale guard (tl.where(row_max == 0.0, 1.0, row_max / 127.0)), compute "
-                "absmax/scale in FP32, and validate q_diff == 0 across zero-row and random inputs."
+                "Set scale = row_max / 127.0 and inv_scale = tl.where(row_max > 0.0, 127.0 / row_max, 0.0), "
+                "store per-row scale to scale_ptr, and compute absmax/rounding in FP32."
             ),
+        ),
+    ),
+    (
+        re.compile(r"ACCURACY_FAIL|max_abs_err\s*exceeded|AssertionError:.*(?:mismatch|max_abs|err=)", re.IGNORECASE),
+        DiagnosticFinding(
+            code="NUMERIC_ACCURACY_MISMATCH",
+            severity="correctness",
+            summary="Candidate output exceeded numeric accuracy tolerance vs PyTorch reference.",
+            root_cause="Indexing bug (e.g., missing tl.program_id row stride), wrong mask, or precision loss in FP16 accumulation.",
+            recommended_patch="Verify row/col pointer math with tl.program_id(0), accumulate reductions in FP32, and check boundary masks.",
         ),
     ),
     (
@@ -191,14 +231,14 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         ),
     ),
     (
-        re.compile(r"err=nan|MISMATCH.*nan|\bnan\b", re.IGNORECASE),
+        re.compile(r"(?:err|output|scale|val)\s*=\s*nan\b|MISMATCH[^\n]*\bnan\b|contains\s+nan\b", re.IGNORECASE),
         DiagnosticFinding(
             code="CROSS_STREAM_NAN_OR_UNSYNCED_INIT",
             severity="correctness",
             summary="NaN observed in kernel output.",
             root_cause=(
                 "Often caused by launching a custom stream kernel before torch.npu.synchronize() completes "
-                "default-stream random tensor initialization, missing zero-scale guard, or missing MTE3_S fence."
+                "default-stream random tensor initialization, division by zero on all-zero rows, or missing MTE3_S fence."
             ),
             recommended_patch=(
                 "Call torch.npu.synchronize() after allocating/initializing inputs before custom-stream launch, "

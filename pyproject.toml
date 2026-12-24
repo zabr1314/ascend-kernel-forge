@@ -4,18 +4,24 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ascend-kernel-forge"
-version = "0.1.0"
-description = "Autonomous hardware-in-the-loop Ascend C / Triton kernel synthesis, silicon knowledge base, error diagnoser, and anti-cheat verifier for Huawei Ascend NPUs (dav-c220 / arch35)."
+version = "0.2.0"
+description = "Air-gapped hardware-in-the-loop Ascend C / Triton-Ascend kernel synthesis, silicon knowledge base, error diagnoser, immutable harnesses, and anti-cheat verifier for Huawei Ascend NPUs."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 authors = [{ name = "Yulin Hong", email = "2126419009@qq.com" }]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
 
 [project.scripts]
 akf = "ascend_kernel_forge.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+ascend_kernel_forge = ["hardware_kb_data/*.json", "harnesses/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

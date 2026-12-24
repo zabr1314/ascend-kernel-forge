@@ -23,6 +23,7 @@ from .evolver import (
     generate_valid_tile_candidates,
     is_airgap_safe_url,
 )
+from .harnesses import get_harness_path
 from .kb import (
     HardwareKB,
     SRAMCheckResult,
@@ -39,6 +40,7 @@ from .verifier import (
     parse_benchmark_log,
     verify_benchmark_log,
     verify_single_op_log,
+    verify_structured_harness_result,
 )
 
 __all__ = [
@@ -73,10 +75,12 @@ __all__ = [
     "diagnose_failure",
     "diagnose_timeline",
     "generate_valid_tile_candidates",
+    "get_harness_path",
     "is_airgap_safe_url",
     "load_kb",
     "parse_benchmark_log",
     "static_lint_kernel_source",
     "verify_benchmark_log",
     "verify_single_op_log",
+    "verify_structured_harness_result",
 ]

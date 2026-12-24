@@ -1,0 +1,71 @@
+{
+  "arch_id": "arch35",
+  "verification_status": "EXPERIMENTAL_PUBLIC_SOURCE_ONLY",
+  "soc_examples": ["Ascend950PR", "Ascend950DT", "ascend950dt_9582", "Atlas_A5_SuperPoD"],
+  "verified_on": {
+    "source": "Provisional forward-looking profile derived solely from public upstream vllm-ascend Dockerfile.a5 (CANN 9.3.0) and csrc/moe/chunk_gated_delta_rule_fwd_h_vllm/op_kernel/arch35/ source code plus public announcements.",
+    "public_source_only": true,
+    "live_silicon_verified": false,
+    "nda_disclaimer": "EXPERIMENTAL: NOT derived from confidential vendor NDA documentation and NOT verified on live Ascend 950 silicon. Do NOT cite numeric SRAM, core count, or bandwidth entries below as measured hardware specifications until confirmed via live micro-probes.",
+    "date": "2026-12-24"
+  },
+  "topology": {
+    "estimated": true,
+    "aic_cores": 32,
+    "aiv_cores": 64,
+    "aiv_per_aic_ratio": 2,
+    "system_cycle_mhz": 50.0,
+    "hbm_bandwidth_tb_s_dt": 4.0,
+    "interconnect_unified_bus_tb_s": 2.0,
+    "cacheline_bytes": 64,
+    "min_access_granularity_bytes": 128
+  },
+  "sram_bytes": {
+    "estimated": true,
+    "l1": 1048576,
+    "ub": 262144,
+    "l0a_total": 65536,
+    "l0a_bank": 32768,
+    "l0b_total": 65536,
+    "l0b_bank": 32768,
+    "l0c": 262144
+  },
+  "programming_model": {
+    "simd_vector": true,
+    "simt_vector": true,
+    "direct_cube_to_ub": true,
+    "native_fp8": true,
+    "native_fp4": true,
+    "fractal_m": 16,
+    "fractal_n": 16,
+    "fractal_k_fp16": 16
+  },
+  "measured_microprobes_us": {},
+  "hard_invariants": [
+    {
+      "id": "ARCH35_EXPERIMENTAL_ONLY",
+      "severity": "warning",
+      "rule": "PROVISIONAL PROFILE: All arch35 parameters are unverified public-source estimates. Never assert measured speedup or hardcode production tile caps for Ascend 950 without live silicon micro-probe calibration."
+    },
+    {
+      "id": "ARCH35_DIRECT_CUBE_TO_UB",
+      "severity": "architecture",
+      "rule": "Public upstream arch35 kernels expose direct Cube-to-Vector UB transfer (useDirectFp32Ub) synchronized via AscendC::CrossCoreSetFlag<0x4, PIPE_V> / CrossCoreWaitFlag<0x4, PIPE_V> (observed in public vllm-ascend source; confirm SKU behavior on real hardware)."
+    },
+    {
+      "id": "ARCH35_SIMD_SIMT_DUAL_MODEL",
+      "severity": "architecture",
+      "rule": "Public announcements/source reference SIMD + SIMT dual vector execution and 128-byte fine-grained memory access (subject to live SKU verification)."
+    },
+    {
+      "id": "ARCH35_NATIVE_FP8_FP4",
+      "severity": "note",
+      "rule": "Ascend 950DT publicly targets native FP8/FP4 compute; epilogue/dynamic-quant fusion shapes should be benchmarked on real silicon once publicly accessible."
+    },
+    {
+      "id": "ARCH35_CALIBRATION_REQUIRED",
+      "severity": "warning",
+      "rule": "SRAM capacities, L0 bank layout, and core counts for specific SKUs (950PR vs 950DT) MUST be re-probed upon authorized live silicon access before production deployment."
+    }
+  ]
+}
