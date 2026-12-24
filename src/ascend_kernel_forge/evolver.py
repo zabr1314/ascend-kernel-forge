@@ -74,6 +74,7 @@ class OperatorSpec:
     reference_pytorch: str = ""
     entrypoint_contract: str = ""
     require_zero_scale_guard: bool = False
+    require_wide_k_edge_case: bool = True
     forbid_eigh_svd: bool = False
     verification_profile: str = "single_op"  # "single_op" | "gemm_pdl" | "ml_training"
 
@@ -144,6 +145,31 @@ BUILTIN_OPERATOR_SPECS: dict[str, OperatorSpec] = {
         ),
         require_zero_scale_guard=False,
         verification_profile="gemm_pdl",
+    ),
+    "metax_extend_attention": OperatorSpec(
+        name="metax_extend_attention",
+        backend="metax-triton",
+        formula=(
+            "GQA-packed causal extend_attention reading prefix K/V directly via kv_indices (incl. negative indices), "
+            "coalesced K loads + tl.trans(k), native 16-bit MMA (no input_precision='ieee'), exp2 online softmax, "
+            "and <= 64 KB per-AP shared memory with num_stages=2 across D=64..256."
+        ),
+        shapes=[(1, 2048, 32, 8, 128), (8, 2048, 32, 8, 128), (64, 512, 32, 8, 128), (2, 512, 16, 4, 256)],
+        dtype="bf16 / fp16 (FP32 accumulation)",
+        baseline_name="FlagGems generic extend_attention (interleaved ABBA + >128MB L2 flush)",
+        entrypoint_contract=(
+            "Export a `@triton.jit` kernel AND `launch_extend_attention(q, k_buf, v_buf, kv_indices, out, sm_scale)`.\n"
+            "MUST stay <= 65,536 B shared memory with num_stages=2 (including D=256) and avoid input_precision='ieee'."
+        ),
+        reference_pytorch=(
+            "def ref_extend_attention(q, k_buf, v_buf, kv_indices, sm_scale):\n"
+            "    k, v = k_buf[kv_indices].float(), v_buf[kv_indices].float()\n"
+            "    scores = torch.matmul(q.float(), k.transpose(-1, -2)) * sm_scale\n"
+            "    return torch.matmul(torch.softmax(scores, dim=-1), v).to(q.dtype)\n"
+        ),
+        require_zero_scale_guard=False,
+        require_wide_k_edge_case=False,
+        verification_profile="single_op",
     ),
     "nvidia_rmsnorm": OperatorSpec(
         name="nvidia_rmsnorm",
@@ -551,6 +577,35 @@ class LocalMockNPURunner:
         code = script_path.read_text(encoding="utf-8", errors="replace") if script_path.exists() else ""
         header = f"[OFFLINE MOCK SIMULATION — NOT LIVE SILICON] target={soc_version} script={script_path.name}\n"
 
+        if self.backend == "metax-triton":
+            if "SIMULATE_METAX_SMEM_D256" in code:
+                return (
+                    1,
+                    header
+                    + "triton.runtime.errors.OutOfResources: out of resource: shared memory, "
+                    "Required: 73728 > 65536 on MetaX_C550_64GB for head_dim=256.\n",
+                )
+            if "def launch_extend_attention" not in code:
+                return (
+                    1,
+                    header
+                    + "AttributeError: MetaX candidate MUST export callable "
+                    "`launch_extend_attention(q, k_buf, v_buf, kv_indices, out, sm_scale)`.\n",
+                )
+            has_gqa = "group_size" in code or "GQA" in code
+            has_exp2 = "exp2" in code
+            mult = 4.5 + (3.2 if has_gqa else 0.0) + (2.5 if has_exp2 else 0.0)
+            lines = [
+                header.strip(),
+                "  zero-row & negative kv_indices check: PASS",
+                "  50x mutated replays (reused addresses): PASS",
+                "=== L2-COLD (>128 MB L2 Flush, Independent Interleaved ABBA Timing, SIMULATED) ===",
+                f"OP_BENCH L2-COLD shape=(1,2048,32,8,128) | baseline_us=420.00 | candidate_us={420.0/mult:.2f} | max_abs_err=6.20e-04 | q_diff=0",
+                f"OP_BENCH L2-COLD shape=(8,2048,32,8,128) | baseline_us=1840.00 | candidate_us={1840.0/mult:.2f} | max_abs_err=2.27e-03 | q_diff=0",
+                f"OP_BENCH L2-COLD shape=(2,512,16,4,256) | baseline_us=510.00 | candidate_us={510.0/mult:.2f} | max_abs_err=2.85e-03 | q_diff=0",
+            ]
+            return 0, "\n".join(lines) + "\n"
+
         if self.backend == "nvidia-triton":
             if "SIMULATE_SMEM_OVERFLOW" in code:
                 return 1, header + "triton.runtime.errors.OutOfResources: out of resource: shared memory exceeded\n"
@@ -760,6 +815,8 @@ class EvolutionEngine:
             return self.config.operator_spec
         if self.config.backend == "triton-ascend":
             return BUILTIN_OPERATOR_SPECS["swiglu_quant"]
+        if self.config.backend in ("metax-triton", "metax-maca"):
+            return BUILTIN_OPERATOR_SPECS["metax_extend_attention"]
         if self.config.backend in ("nvidia-triton", "nvidia-cuda"):
             return BUILTIN_OPERATOR_SPECS["nvidia_rmsnorm"]
         if self.config.backend == "pytorch-train":
@@ -993,7 +1050,7 @@ class EvolutionEngine:
                     self.on_generation(rec)
                 continue
 
-            ext = ".py" if proposal.backend in ("triton-ascend", "nvidia-triton", "pytorch-train") else (
+            ext = ".py" if proposal.backend in ("triton-ascend", "metax-triton", "nvidia-triton", "pytorch-train") else (
                 ".cu" if proposal.backend == "nvidia-cuda" else ".cpp"
             )
             cid = f"gen{gen}_{spec.name}_{proposal.backend.replace('-', '_')}"
@@ -1155,9 +1212,19 @@ class EvolutionEngine:
                 rel_red = float(cold.get("relative_loss_reduction", 0.0))
                 score = (1.0 + rel_red) if (exit_code == 0 and ver.passed_anti_cheat) else 0.0
             elif used_immutable_harness and spec.verification_profile == "single_op":
+                eff_sop = SingleOpAntiCheatPolicy(
+                    max_abs_err=self.config.single_op_policy.max_abs_err,
+                    max_q_diff=self.config.single_op_policy.max_q_diff,
+                    require_mutated_replays=self.config.single_op_policy.require_mutated_replays,
+                    require_zero_row_guard=self.config.single_op_policy.require_zero_row_guard,
+                    require_wide_k_edge_case=spec.require_wide_k_edge_case,
+                    require_l2_cold=self.config.single_op_policy.require_l2_cold,
+                    min_shapes=self.config.single_op_policy.min_shapes,
+                    forbid_nan=self.config.single_op_policy.forbid_nan,
+                )
                 if result_json_file.exists():
                     structured = json.loads(result_json_file.read_text(encoding="utf-8"))
-                    ver = verify_structured_harness_result(structured, self.config.single_op_policy)
+                    ver = verify_structured_harness_result(structured, eff_sop)
                 else:
                     ver = VerificationReport(
                         passed_anti_cheat=False,
@@ -1173,7 +1240,17 @@ class EvolutionEngine:
                 gm_out = float(cold.get("geomean_speedup_vs_baseline", 0.0))
                 score = gm_out if (exit_code == 0 and ver.passed_anti_cheat) else 0.0
             elif spec.verification_profile == "single_op":
-                ver = verify_single_op_log(log_text, self.config.single_op_policy)
+                eff_sop = SingleOpAntiCheatPolicy(
+                    max_abs_err=self.config.single_op_policy.max_abs_err,
+                    max_q_diff=self.config.single_op_policy.max_q_diff,
+                    require_mutated_replays=self.config.single_op_policy.require_mutated_replays,
+                    require_zero_row_guard=self.config.single_op_policy.require_zero_row_guard,
+                    require_wide_k_edge_case=spec.require_wide_k_edge_case,
+                    require_l2_cold=self.config.single_op_policy.require_l2_cold,
+                    min_shapes=self.config.single_op_policy.min_shapes,
+                    forbid_nan=self.config.single_op_policy.forbid_nan,
+                )
+                ver = verify_single_op_log(log_text, eff_sop)
                 cold = ver.summarize("L2-COLD")
                 gm_out = float(cold.get("geomean_speedup_vs_baseline", 0.0))
                 score = gm_out if (exit_code == 0 and ver.passed_anti_cheat) else 0.0
@@ -1440,6 +1517,75 @@ def build_offline_demo_responses(operator_name: str = "swiglu_quant") -> list[st
                         "        nesterov = 0.85 * m + 0.15 * g\n"
                         "        mult = 6.0 if k == 'lm_head' else 1.35\n"
                         "        params[k] = params[k] - (lr * mult * cool) * nesterov\n"
+                    ),
+                }
+            ),
+        ]
+
+    if operator_name == "metax_extend_attention":
+        return [
+            # Gen 0: violates BOTH 64KB SMEM limit (BLOCK_N=64, D=128, stages=2 -> 80KB) AND input_precision='ieee'!
+            "<think>Start with generic extend_attention tiling BLOCK_M=64, BLOCK_N=64, input_precision='ieee'.</think>\n"
+            + json.dumps(
+                {
+                    "rationale": "Gen0 generic extend_attention (overflows MetaX 64KB SMEM and forces ieee dot).",
+                    "backend": "metax-triton",
+                    "tile_spec": {"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_D": 128, "num_stages": 2, "num_warps": 4},
+                    "kernel_code": (
+                        "import triton\nimport triton.language as tl\n\n"
+                        "@triton.jit\n"
+                        "def extend_attn_kernel(q_ptr, k_ptr, v_ptr, out_ptr, BLOCK_M: tl.constexpr):\n"
+                        "    pid = tl.program_id(0)\n"
+                        "    acc = tl.dot(q_ptr, k_ptr, input_precision='ieee')\n"
+                        "def launch_extend_attention(q, k_buf, v_buf, kv_indices, out, sm_scale): pass\n"
+                    ),
+                }
+            ),
+            # Gen 1: removes ieee, shrinks D=128 BLOCK_N=16, hits simulated runtime D=256 SMEM crash (73728 > 65536)
+            "<think>Static gate caught 64KB SMEM and ieee dot. Switching to allow_tf32=False and BLOCK_N=16, testing D=256.</think>\n"
+            + json.dumps(
+                {
+                    "rationale": "Gen1 drops ieee dot and sets BLOCK_N=16, hits runtime 73728 > 65536 SMEM spill on D=256.",
+                    "backend": "metax-triton",
+                    "tile_spec": {"BLOCK_M": 64, "BLOCK_N": 16, "BLOCK_D": 128, "num_stages": 2, "num_warps": 4},
+                    "kernel_code": (
+                        "import triton\nimport triton.language as tl\n\n"
+                        "# SIMULATE_METAX_SMEM_D256\n"
+                        "@triton.jit\n"
+                        "def extend_attn_kernel(q_ptr, k_ptr, v_ptr, out_ptr, BLOCK_M: tl.constexpr):\n"
+                        "    pid = tl.program_id(0)\n"
+                        "    acc = tl.dot(q_ptr, k_ptr, allow_tf32=False)\n"
+                        "def launch_extend_attention(q, k_buf, v_buf, kv_indices, out, sm_scale): pass\n"
+                    ),
+                }
+            ),
+            # Gen 2: self-repaired MetaX C550 SRAM-aware GQA-packed extend_attention (<=64KB for D=256, exp2, direct KV)
+            "<think>Diagnoser reported METAX_SMEM_64KB_OVERFLOW (73728 > 65536) on D=256. Keep num_stages=2, shrink BLOCK_M=32 & BLOCK_N=16 for D=256, pack GQA group_size, use coalesced tl.trans(k) and tl.math.exp2.</think>\n"
+            + json.dumps(
+                {
+                    "rationale": "Gen2 self-repair: MetaX SRAM-aware GQA packing (BLOCK_M=32/BLOCK_N=16 at D=256, num_stages=2), direct kv_indices, native 16-bit MMA + exp2.",
+                    "backend": "metax-triton",
+                    "tile_spec": {"BLOCK_M": 32, "BLOCK_N": 16, "BLOCK_D": 256, "num_stages": 2, "num_warps": 4},
+                    "kernel_code": (
+                        "import triton\nimport triton.language as tl\n\n"
+                        "@triton.jit\n"
+                        "def extend_attn_metax_kernel(\n"
+                        "    q_ptr, k_buf_ptr, v_buf_ptr, kv_idx_ptr, out_ptr,\n"
+                        "    sm_scale, group_size, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_D: tl.constexpr,\n"
+                        "):\n"
+                        "    # GQA-packed direct kv_indices load + coalesced tl.trans(k) + tl.math.exp2\n"
+                        "    pid = tl.program_id(0)\n"
+                        "    qk_scale = sm_scale * 1.4426950408889634\n"
+                        "    _ = pid + qk_scale + group_size\n\n"
+                        "def launch_extend_attention(q, k_buf, v_buf, kv_indices, out, sm_scale):\n"
+                        "    d = q.shape[-1]\n"
+                        "    bm = 32 if d > 128 else 64\n"
+                        "    bn = 16 if d > 64 else 32\n"
+                        "    group_size = q.shape[1] // k_buf.shape[1]\n"
+                        "    extend_attn_metax_kernel[(q.shape[0] * k_buf.shape[1],)](\n"
+                        "        q, k_buf, v_buf, kv_indices, out, sm_scale, group_size,\n"
+                        "        BLOCK_M=bm, BLOCK_N=bn, BLOCK_D=d, num_stages=2, num_warps=4,\n"
+                        "    )\n"
                     ),
                 }
             ),

@@ -1,9 +1,10 @@
 """Unified Multi-Backend Plugin Registry for KernelForge.
 
-Unifies three proven Verifiable AI-for-Systems battlefields behind ONE core engine:
+Unifies four proven Verifiable AI-for-Systems battlefields behind ONE core engine:
   1. `ascend`      : Huawei Ascend NPU (dav-c220 910B4 verified / arch35 experimental; Triton-Ascend & Ascend C)
-  2. `nvidia`      : NVIDIA GPU (A100 / H100 / L4 / B200; CUDA & Triton; GPU MODE anti-cheat invariants)
-  3. `ml_training` : PyTorch / NumPy Model Training & Optimizer Evolution (multi-seed t-test, zero-eigh AST gate)
+  2. `metax`       : MetaX C500/C550 64GB GPU (MXMACA Triton; 64KB SMEM & GQA-packed FlagGems-sglang#514 verified)
+  3. `nvidia`      : NVIDIA GPU (A100 / H100 / L4 / B200; CUDA & Triton; GPU MODE Peak 16/32 #1 invariants)
+  4. `ml_training` : PyTorch / NumPy Model Training & Optimizer Evolution (multi-seed t-test, zero-eigh AST gate)
 """
 from __future__ import annotations
 
@@ -42,6 +43,18 @@ PLUGIN_REGISTRY: dict[str, BackendPlugin] = {
         verification_profile="single_op",
         summary="Live 910B4 verified dav-c220 silicon KB (512KB L1, 32KB L0 dual-bank, 192KB UB) + experimental arch35.",
     ),
+    "metax": BackendPlugin(
+        name="metax",
+        display_name="MetaX C500/C550 64GB GPU (MXMACA)",
+        hardware_family="domestic_gpu",
+        default_kb_target="metax",
+        default_soc="MetaX_C550_64GB",
+        default_operator="metax_extend_attention",
+        default_backend="metax-triton",
+        supported_backends=("metax-triton", "metax-maca"),
+        verification_profile="single_op",
+        summary="Live C550 64GB verified (FlagGems-sglang#514: 20.22x / 10.27x ABBA): 64KB SMEM cap, GQA packing, native 16-bit MMA.",
+    ),
     "nvidia": BackendPlugin(
         name="nvidia",
         display_name="NVIDIA GPU (Ampere / Hopper / Ada / Blackwell)",
@@ -77,4 +90,4 @@ def get_plugin(name: str) -> BackendPlugin:
 
 
 def list_plugins() -> list[BackendPlugin]:
-    return [PLUGIN_REGISTRY[k] for k in ("ascend", "nvidia", "ml_training")]
+    return [PLUGIN_REGISTRY[k] for k in ("ascend", "metax", "nvidia", "ml_training")]

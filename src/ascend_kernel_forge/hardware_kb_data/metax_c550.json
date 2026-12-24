@@ -1,0 +1,61 @@
+{
+  "arch_id": "metax-c550-maca",
+  "verification_status": "LIVE_SILICON_VERIFIED",
+  "soc_examples": ["MetaX_C550_64GB", "MetaX_C500"],
+  "verified_on": {
+    "soc": "MetaX C550 64GB",
+    "source": "Verified on live MetaX C550 64GB via flagos-ai/FlagGems-sglang#514 (GQA-packed extend_attention: 21/21 accuracy tests passed, 20.22x official comprehensive 7-case geomean, 10.27x independent ABBA geomean)",
+    "live_silicon_verified": true,
+    "date": "2026-12-24"
+  },
+  "topology": {
+    "hbm_gb": 64,
+    "wavefront_size": 64,
+    "native_16bit_mma": true,
+    "supports_triton_maca": true,
+    "supports_tilelang": true
+  },
+  "sram_bytes": {
+    "shared_mem_per_ap": 65536,
+    "safe_shared_mem_target": 61440
+  },
+  "measured_microprobes_us": {},
+  "verified_tiling_rules": {
+    "head_dim_le_64": {"BLOCK_M": 64, "BLOCK_N": 32, "num_stages": 2, "num_warps": 4},
+    "head_dim_le_128_default": {"BLOCK_M": 64, "BLOCK_N": 16, "num_stages": 2, "num_warps": 4},
+    "head_dim_le_128_high_batch_short": {"BLOCK_M": 32, "BLOCK_N": 16, "num_stages": 2, "num_warps": 2},
+    "head_dim_le_256": {"BLOCK_M": 32, "BLOCK_N": 16, "num_stages": 2, "num_warps": 4}
+  },
+  "hard_invariants": [
+    {
+      "id": "METAX_SMEM_64KB_LIMIT",
+      "severity": "fatal",
+      "rule": "Per-AP shared memory on MetaX C550 is strictly 65,536 bytes (64 KB). With head_dim=128, BLOCK_N=64 + num_stages=2 overflows 64 KB (OutOfResources); with head_dim=256, generic tiling requests 73,728 B > 65,536 B and crashes. Use BLOCK_M=32, BLOCK_N=16, num_stages=2 for D=256 and BLOCK_N=16, num_stages=2 for D=128."
+    },
+    {
+      "id": "METAX_KEEP_NUM_STAGES_2",
+      "severity": "perf_critical",
+      "rule": "Never drop to num_stages=1 to dodge the 64 KB shared-memory cap on MetaX C550 — losing software pipelining slows attention kernels by ~3.8x. Shrink BLOCK_N to 16 (and BLOCK_M to 32 at D=256) so num_stages=2 fits cleanly <= 64 KB."
+    },
+    {
+      "id": "METAX_FORBID_IEEE_DOT_ON_16BIT",
+      "severity": "perf_critical",
+      "rule": "Do NOT pass input_precision='ieee' to FP16/BF16 tl.dot on MetaX MACA Triton — it bypasses native 16-bit MMA tensor-unit acceleration. Use tl.dot(..., allow_tf32=False) with FP32 accumulator instead."
+    },
+    {
+      "id": "METAX_GQA_PACKING_AND_DIRECT_KV",
+      "severity": "perf_critical",
+      "rule": "Pack GQA query heads sharing a KV head into each BLOCK_M tile (TOKENS = BLOCK_M // group_size) and read prefix K/V directly via kv_indices (supporting negative wrap-around indices) to eliminate intermediate HBM gather copies."
+    },
+    {
+      "id": "METAX_COALESCED_K_TRANSPOSE_AND_EXP2",
+      "severity": "perf_critical",
+      "rule": "Load K as contiguous [BLOCK_N, BLOCK_D] tiles followed by tl.trans(k) for coalesced HBM bandwidth, and use tl.math.exp2 online softmax scaling."
+    },
+    {
+      "id": "METAX_ABBA_INTERLEAVED_TIMING",
+      "severity": "correctness",
+      "rule": "Benchmark MetaX kernels with independent interleaved ABBA timing, L2 flush, and edge-case tests (D=64/80/96/128/256, GQA group_size=1..16, negative kv_indices, empty prefix)."
+    }
+  ]
+}

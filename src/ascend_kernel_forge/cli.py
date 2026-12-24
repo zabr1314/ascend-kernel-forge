@@ -211,11 +211,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="akf", description="KernelForge / AscendKernelForge CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_plg = sub.add_parser("plugins", help="List registered multi-backend plugins (ascend, nvidia, ml_training)")
+    p_plg = sub.add_parser("plugins", help="List registered multi-backend plugins (ascend, metax, nvidia, ml_training)")
     p_plg.set_defaults(func=cmd_plugins)
 
     p_kb = sub.add_parser("kb", help="Print Silicon / Scientific Rigor Knowledge Base constraints")
-    p_kb.add_argument("--target", default="dav-c220", help="dav-c220, arch35, nvidia, or ml-training")
+    p_kb.add_argument("--target", default="dav-c220", help="dav-c220, arch35, metax, nvidia, or ml-training")
     p_kb.set_defaults(func=cmd_kb)
 
     p_sram = sub.add_parser("check-sram", help="Statically validate an Ascend Cube GEMM tile configuration")
@@ -256,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     p_evo.add_argument("--operator", choices=sorted(BUILTIN_OPERATOR_SPECS), default=None)
     p_evo.add_argument(
         "--backend",
-        choices=["triton-ascend", "ascend-c", "nvidia-triton", "nvidia-cuda", "pytorch-train"],
+        choices=["triton-ascend", "ascend-c", "metax-triton", "metax-maca", "nvidia-triton", "nvidia-cuda", "pytorch-train"],
         default=None,
     )
     p_evo.add_argument("--target", default=None)

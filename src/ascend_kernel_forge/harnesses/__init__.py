@@ -1,4 +1,4 @@
-"""Immutable, framework-owned evaluation harnesses for KernelForge (Ascend, NVIDIA, ML Training).
+"""Immutable, framework-owned evaluation harnesses for KernelForge (Ascend, MetaX, NVIDIA, ML Training).
 
 Untrusted LLM-generated source is NEVER executed directly as the benchmark driver;
 framework-owned harnesses import/compile candidates, run strict anti-cheat checks,
@@ -16,6 +16,8 @@ def get_harness_path(operator_name: str, backend: str) -> pathlib.Path:
         return HARNESS_DIR / "triton_swiglu_quant_harness.py"
     if backend == "ascend-c":
         return HARNESS_DIR / "ascendc_gemm_pdl_harness.py"
+    if backend in ("metax-triton", "metax-maca"):
+        return HARNESS_DIR / "metax_triton_harness.py"
     if backend in ("nvidia-triton", "nvidia-cuda"):
         return HARNESS_DIR / "nvidia_triton_harness.py"
     if backend == "pytorch-train":

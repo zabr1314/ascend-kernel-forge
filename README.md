@@ -1,22 +1,22 @@
-# KernelForge (`ascend-kernel-forge` v0.3)
+# KernelForge (`ascend-kernel-forge` v0.4)
 
-**Air-Gapped, Anti-Cheat Multi-Backend AI-for-Systems Evolution Engine across Huawei Ascend NPUs, NVIDIA GPUs, and PyTorch ML Training Recipes.**
+**Air-Gapped, Anti-Cheat Multi-Backend AI-for-Systems Evolution Engine across Huawei Ascend NPUs, MetaX GPUs, NVIDIA GPUs, and PyTorch ML Training Recipes.**
 
 Generic LLM coding agents fail on bare-metal kernels and ML research optimization for three reasons:
 1. **Reward Hacking** — when agents write their own timing/eval scripts, they cache outputs across reused pointers, time L2-hot buffers, cherry-pick single lucky random seeds, or hide 2× wall-clock regressions behind fewer steps.
-2. **Missing Bare-Metal & Statistical Invariants** — they violate Ascend 910B4's physical 512 KB L1 / 32 KB dual-bank L0 (`error 507015`) / 192 KB UB limits, NVIDIA SMEM/register-spill/TDP-drift rules, or zero-`eigh`/multi-seed `p < 0.05` training standards.
+2. **Missing Bare-Metal & Statistical Invariants** — they violate Ascend 910B4's 512 KB L1 / 32 KB dual-bank L0 (`error 507015`) / 192 KB UB caps, MetaX C550's strict **64 KB per-AP shared-memory limit** (`D=256`: `73,728 > 65,536`) & `input_precision="ieee"` MMA traps, NVIDIA SMEM/register-spill/TDP-drift rules, or zero-`eigh` / multi-seed `p < 0.05` training standards.
 3. **Intranet Air-Gap Requirements** — domestic chip vendors and enterprise AI R&D labs prohibit sending kernel source code to overseas closed cloud APIs.
 
-**KernelForge (`akf`)** distills the exact multi-agent red/blue review + immutable anti-cheat verification harness validated across **three objective-benchmark battlefields** — **NVIDIA GPU MODE (Peak 16/32 `#1`)**, **LLM Pretraining (`modded-nanogpt` 2,275 steps & `DualPolarMuon` 128 A100 runs)**, and **Huawei Ascend 910B4 (4 production Transformer chains + 6 NPU PRs)** — into one unified, air-gapped plugin architecture.
+**KernelForge (`akf`)** distills the exact multi-agent red/blue review + immutable anti-cheat verification harness validated across **four objective-benchmark battlefields** — **NVIDIA GPU MODE (Peak 16/32 `#1`)**, **Huawei Ascend 910B4 (4 production Transformer chains + 8 Ascend PRs)**, **MetaX C550 64GB (`FlagGems-sglang#514`: `20.22×` / `10.27×` ABBA)**, and **LLM Pretraining (`modded-nanogpt#429` 2,275 steps & `DualPolarMuon` 128 A100 runs)** — into one unified, air-gapped plugin architecture.
 
 ---
 
-## Unified Multi-Backend Plugin Architecture (`akf plugins`)
+## Unified 4-Plugin Architecture (`akf plugins`)
 
 ```text
                        KernelForge Core (Hardware-Agnostic)
   ┌────────────────────────────────────────────────────────────────────────┐
-  │ 1. Silicon / Rigor KB Injection (dav-c220 · nvidia · ml-training)      │
+  │ 1. Silicon / Rigor KB Injection (dav-c220 · metax · nvidia · ml-train) │
   │ 2. Air-Gapped LLM Client (Ollama / vLLM / SGLang -> DeepSeek / Qwen3)  │
   │    - airgap_strict=True: blocks public hosts, HTTP_PROXY & 3xx redirs  │
   │    - Native `reasoning_content` & `<think>` stripping                  │
@@ -25,13 +25,13 @@ Generic LLM coding agents fail on bare-metal kernels and ML research optimizatio
   │ 5. Diagnoser + Raw Log Tail + Best-Code Lineage -> `trajectory.jsonl`  │
   └───────────────────────────────┬────────────────────────────────────────┘
                                   │ BackendPlugin Registry
-         ┌────────────────────────┼────────────────────────┐
-         ▼                        ▼                        ▼
-  [Plugin: ascend]         [Plugin: nvidia]       [Plugin: ml_training]
-  Huawei Ascend NPU        NVIDIA GPU (A100/      PyTorch/NumPy Optimizers
-  Triton-Ascend & Ascend C H100/L4/B200)          Multi-seed t-test (p<0.05)
-  512KB L1 / 32KB L0 /     >128MB L2 flush,       AST zero-eigh/zero-svd,
-  192KB UB / FRACTAL_NZ    interleaved TDP events wall-clock parity (LIVE!)
+       ┌──────────────────┬───────┴──────────┬──────────────────┐
+       ▼                  ▼                  ▼                  ▼
+ [Plugin: ascend]   [Plugin: metax]    [Plugin: nvidia]   [Plugin: ml_training]
+ Huawei Ascend NPU  MetaX C500/C550    NVIDIA A100/H100/  PyTorch/NumPy
+ Triton & Ascend C  MXMACA Triton      L4/B200 CUDA/Trit  Optimizers
+ 512KB L1 / 32KB L0 64KB SMEM cap,     >128MB L2 flush,   8-seed paired t-test
+ 192KB UB / NZ      GQA pack, ABBA     interleaved TDP    zero-eigh AST (LIVE!)
 ```
 
 ---
@@ -40,12 +40,11 @@ Generic LLM coding agents fail on bare-metal kernels and ML research optimizatio
 
 | Component / Plugin | Verification Status | Exact Provenance |
 |---|---|---|
-| **Ascend 910B4 Production Kernels (`kernels/`)** | **Live Ascend 910B4 Verified** | 4 hand-engineered + multi-AI-assisted Transformer chains benchmarked on live **Huawei Ascend 910B4** (`CANN 9.2.1`, `torch_npu 2.9.0`, `NPUGraph` P50). Verbatim logs checked into `kernels/*/results/`. |
-| **`ml_training` Plugin (`ml_training_harness.py`)** | **Live Multi-Seed Executable Today** | Runs **real, un-mocked 8-seed numerical optimization** on any machine (zero fake numbers): rejects `svd`/`eigh` via AST, rejects non-significant candidates (`p > 0.05`), and verifies genuine Output-Head LR decoupling + O(d) EMA preconditioning (`p < 0.001`). |
-| **`ascend` & `nvidia` Autonomous Engine (`akf evolve`)** | **Immutable Harnesses + Local HTTP Loop CI-Verified** | Full closed loop (`airgap_strict` HTTP + Red-Team Critic + AST lint + immutable harnesses + `trajectory.jsonl`) verified in `pytest` (`10/10` passing). First live 910B4 + local Ollama/vLLM one-take capture queued for next idle 910B4 slot. |
-| **`hardware_kb/dav_c220_910b4.json`** | **Live 910B4 Verified** | Exact 20 AIC / 40 AIV / 32 GB HBM / 512 KB L1 / 192 KB UB invariants measured on Ascend 910B4. (`910b`/`910c` emit an explicit recalibration warning.) |
-| **`hardware_kb/nvidia_hopper_ampere.json`** | **Live GPU MODE Verified** | Distilled from [zabr1314/gpumode-ai-kernels](https://github.com/zabr1314/gpumode-ai-kernels) (Peak 16/32 Global `#1`, H100 `conv2d_v3` `#1`, A100 `histogram_v3` `#1`, L4 `6/8` `#1`). |
-| **`hardware_kb/ml_training_rigor.json`** | **Live A100/H100 Verified** | Distilled from [zabr1314/DualPolarMuon](https://github.com/zabr1314/DualPolarMuon) (128 A100 runs, 56/56 AST zero-`eigh` tests) & [modded-nanogpt#429](https://github.com/KellerJordan/modded-nanogpt/pull/429) (`2,275` steps, `n=16` H100 seeds, `p=0.00374`). |
+| **Ascend 910B4 Production Kernels (`kernels/`)** | **Live Ascend 910B4 Verified** | 4 hand-engineered + multi-AI-assisted Transformer chains benchmarked on live **Huawei Ascend 910B4** (`CANN 9.2.1`, `torch_npu 2.9.0`, `NPUGraph` P50) + upstream PRs (`vllm-ascend`, `sglang`, `FlagGems#12946`, `cann/catlass#2481`). |
+| **`metax` Plugin (`hardware_kb/metax_c550.json`)** | **Live MetaX C550 64GB Verified** | Distilled from live **MetaX C550 64GB** PR [`flagos-ai/FlagGems-sglang#514`](https://github.com/flagos-ai/FlagGems-sglang/pull/514) (21/21 tests passing, fixes `D=256` 64 KB SMEM crash, `20.22×` official 7-case geomean, `10.27×` independent ABBA geomean). |
+| **`nvidia` Plugin (`hardware_kb/nvidia_hopper_ampere.json`)** | **Live GPU MODE Verified** | Distilled from [`zabr1314/gpumode-ai-kernels`](https://github.com/zabr1314/gpumode-ai-kernels) (Peak 16/32 Global `#1`, H100 `conv2d_v3` `#1`, A100 `histogram_v3` `#1`, L4 `6/8` `#1`). |
+| **`ml_training` Plugin (`ml_training_harness.py`)** | **Live Multi-Seed Executable Today** | Distilled from [`zabr1314/DualPolarMuon`](https://github.com/zabr1314/DualPolarMuon) (128 A100 runs) & [`modded-nanogpt#429`](https://github.com/KellerJordan/modded-nanogpt/pull/429) (`2,275` steps, `n=16` H100 seeds). Runs **real, un-mocked 8-seed optimization** on any machine today (`-96.82%` val loss, `p < 0.00001`, `1.06×` wall-clock). |
+| **Autonomous Engine (`akf evolve`)** | **Immutable Harnesses + Local HTTP Loop CI-Verified** | Full closed loop (`airgap_strict` HTTP + Red-Team Critic + AST lint + immutable harnesses + `trajectory.jsonl`) verified in `pytest` (`11/11` passing). First live 910B4 + local Ollama/vLLM one-take capture queued for next idle 910B4 slot. |
 | **`hardware_kb/arch35_ascend950.json`** | **Experimental (Public Source Only)** | **NOT verified on live Ascend 950 silicon** and NOT derived from NDA docs. Provisional estimates from public upstream `vllm-ascend` source (`Dockerfile.a5` / `op_kernel/arch35/`). |
 
 ---
@@ -67,9 +66,10 @@ All benchmarks below were measured on live **Ascend 910B4** (`CANN 9.2.1`, PyTor
 pip install -e ".[dev]"
 pytest -v
 
-# 1. Inspect registered multi-backend plugins & hardware/rigor KBs
+# 1. Inspect all 4 registered backend plugins & Silicon/Rigor KBs
 akf plugins
 akf kb --target dav-c220
+akf kb --target metax
 akf kb --target nvidia
 akf kb --target ml-training
 akf kb --target arch35
@@ -77,12 +77,14 @@ akf kb --target arch35
 # 2. Run LIVE multi-seed ML training evolution RIGHT NOW on any laptop (real 8-seed math, zero mocks!)
 akf evolve --plugin ml_training --offline-demo --runner local --max-gens 4
 
-# 3. Run air-gapped domestic open-source LLM closed-loop on real Ascend NPU / NVIDIA GPU:
+# 3. Run air-gapped domestic open-source LLM closed-loop on real Ascend / MetaX / NVIDIA hardware:
 akf evolve --plugin ascend --preset ollama --model qwen3-coder:30b --runner local --max-gens 4
-akf evolve --plugin nvidia --preset vllm --base-url http://10.0.0.8:8000/v1 --model deepseek-ai/DeepSeek-R1-Distill-Qwen-32B --runner local
+akf evolve --plugin metax  --preset vllm --base-url http://10.0.0.8:8000/v1 --model deepseek-ai/DeepSeek-R1-Distill-Qwen-32B --runner local
+akf evolve --plugin nvidia --preset ollama --model qwen3-coder:30b --runner local
 
-# 4. Offline Ascend CI smoke demo (explicitly badged simulation):
+# 4. Offline CI smoke demos (explicitly labeled simulated):
 python3 scripts/demo_closed_loop.py --offline-demo
+akf evolve --plugin metax --offline-demo --runner mock --max-gens 3
 ```
 
 ## License

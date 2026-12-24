@@ -100,7 +100,7 @@ class RuleBasedRedTeamCritic:
             if pat.search(code):
                 objections.append(msg)
 
-        if backend in ("triton-ascend", "nvidia-triton", "pytorch-train"):
+        if backend in ("triton-ascend", "metax-triton", "nvidia-triton", "pytorch-train"):
             objections.extend(_check_python_ast_red_team(code, forbid_eigh_svd=forbid_eigh_svd))
 
         if backend == "pytorch-train" and re.search(r"\b(?:random\.seed|np\.random\.seed|torch\.manual_seed)\b", code):

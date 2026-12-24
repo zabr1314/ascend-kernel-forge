@@ -58,7 +58,7 @@ from ascend_kernel_forge.llm import extract_json_object, strip_thinking_blocks
 def test_plugin_registry_and_multi_domain_kbs():
     plugins = list_plugins()
     names = [p.name for p in plugins]
-    assert names == ["ascend", "nvidia", "ml_training"]
+    assert names == ["ascend", "metax", "nvidia", "ml_training"]
     for p in plugins:
         assert p.harness_path().exists()
         kb = load_kb(p.default_kb_target)
@@ -74,6 +74,10 @@ def test_plugin_registry_and_multi_domain_kbs():
     kb950 = load_kb("ascend950dt")
     assert kb950.arch_id == "arch35" and kb950.is_live_verified is False
     assert "EXPERIMENTAL" in kb950.format_prompt_constraints()
+
+    kb_mx = load_kb("metax")
+    assert kb_mx.arch_id == "metax-c550-maca" and kb_mx.is_live_verified is True
+    assert "METAX_SMEM_64KB_LIMIT" in kb_mx.format_prompt_constraints()
 
     kb_nv = load_kb("nvidia")
     assert kb_nv.arch_id == "nvidia-ampere-hopper" and "NVIDIA_L2_FLUSH_MANDATORY" in kb_nv.format_prompt_constraints()
@@ -231,6 +235,57 @@ def test_live_unmocked_multi_seed_ml_training_closed_loop(tmp_path: pathlib.Path
             str(tmp_path / "cli_ml_live"),
         ]
     )
+    assert rc == 0
+
+
+def test_metax_c550_plugin_closed_loop_64kb_smem_self_repair_and_harness(tmp_path: pathlib.Path):
+    plugin = get_plugin("metax")
+    llm = OfflineScriptedLLMClient(build_offline_demo_responses("metax_extend_attention"), label="metax-demo")
+    cfg = EvolutionConfig(
+        target_arch=plugin.default_kb_target,
+        soc_version=plugin.default_soc,
+        max_generations=3,
+        output_dir=str(tmp_path / "metax_out"),
+        mode="llm_closed_loop",
+        backend=plugin.default_backend,
+        operator_spec=BUILTIN_OPERATOR_SPECS["metax_extend_attention"],
+    )
+    res = EvolutionEngine(cfg, LocalMockNPURunner(backend="metax-triton"), llm_client=llm).run(tmp_path)
+
+    # Gen 0 caught statically by BOTH 64KB SMEM cap AND input_precision='ieee' rule!
+    assert res.history[0].static_sram_ok is False
+    assert any("METAX_FORBID_IEEE_DOT_ON_16BIT" in e for e in res.history[0].static_errors)
+    assert any("METAX_SMEM_64KB_LIMIT" in e for e in res.history[0].static_errors)
+
+    # Gen 1 hits simulated D=256 runtime SMEM overflow (73728 > 65536) -> diagnosed WITHOUT Ascend UB false-positive!
+    assert res.history[1].static_sram_ok is True
+    assert res.history[1].runner_exit_code == 1
+    assert any("METAX_SMEM_64KB_OVERFLOW" in d for d in res.history[1].diagnostics)
+    assert not any("TRITON_UB_OVERFLOW" in d for d in res.history[1].diagnostics)
+
+    # Gen 2 repairs D=256 tiling (BLOCK_M=32, BLOCK_N=16, num_stages=2) and passes anti-cheat!
+    assert res.history[2].anti_cheat_passed is True
+    assert res.history[2].score > 8.0
+    assert res.best_generation == 2
+
+    # Subprocess contract check on immutable metax_triton_harness.py
+    stub_dir = tmp_path / "stub_mx"
+    (stub_dir / "triton").mkdir(parents=True)
+    (stub_dir / "triton" / "__init__.py").write_text("def jit(fn): return fn\n", encoding="utf-8")
+    (stub_dir / "triton" / "language.py").write_text("constexpr = int\n", encoding="utf-8")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(stub_dir)
+    proc = subprocess.run(
+        [sys.executable, str(get_harness_path("metax_extend_attention", "metax-triton")), "--candidate", res.history[2].kernel_path, "--contract-check-only"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0 and "CONTRACT_CHECK PASS" in proc.stdout
+
+    # CLI smoke for --plugin metax
+    rc = cli_main(["evolve", "--plugin", "metax", "--offline-demo", "--runner", "mock", "--max-gens", "3", "--output-dir", str(tmp_path / "cli_mx")])
     assert rc == 0
 
 

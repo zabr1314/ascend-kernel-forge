@@ -75,7 +75,7 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         ),
     ),
     (
-        re.compile(r"OutOfResources|out of resource.*ub|vector register spill|ub size.*exceed", re.IGNORECASE),
+        re.compile(r"OutOfResources(?![^\n]*shared\s*memory)[^\n]*ub|out of resource.*ub|vector register spill|ub size.*exceed", re.IGNORECASE),
         DiagnosticFinding(
             code="TRITON_UB_OVERFLOW",
             severity="fatal",
@@ -98,6 +98,30 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
             summary="Vector kernel Unified Buffer allocation exceeded 192 KB (dav-c220).",
             root_cause="Row/tile working buffers (FP16 + FP32 + double-buffering) exceeded 192 KB UB.",
             recommended_patch="Tile along K (CHUNK=1024/2048) or reduce active FP32 scratch buffers <= 184 KB.",
+        ),
+    ),
+    # --- MetaX C500/C550 MXMACA / Triton ---
+    (
+        re.compile(r"Required:\s*\d+\s*>\s*65536|shared\s*memory.*65536|exceeds.*64\s*KB.*shared", re.IGNORECASE),
+        DiagnosticFinding(
+            code="METAX_SMEM_64KB_OVERFLOW",
+            severity="fatal",
+            summary="MetaX C550 per-AP shared memory overflow (> 65,536 bytes / 64 KB).",
+            root_cause="BLOCK_N=64 with num_stages=2 at D=128 or generic D=256 tile requested > 65,536 B shared memory.",
+            recommended_patch=(
+                "Keep num_stages=2 (do NOT drop to num_stages=1) and set BLOCK_N=16 (with BLOCK_M=32 for D=256 "
+                "or high-batch short extend) so shared memory stays <= 65,536 B."
+            ),
+        ),
+    ),
+    (
+        re.compile(r"maca.*error|mcError|mxmaca.*fail|hipError", re.IGNORECASE),
+        DiagnosticFinding(
+            code="METAX_MACA_RUNTIME_ERROR",
+            severity="fatal",
+            summary="MetaX MXMACA runtime execution fault.",
+            root_cause="Out-of-bounds KV index (e.g. unguarded negative kv_indices), int32 offset overflow, or invalid grid.",
+            recommended_patch="Normalize negative kv_indices cleanly, cast large offsets to int64, and guard tail masks.",
         ),
     ),
     # --- NVIDIA CUDA / Triton / ptxas ---

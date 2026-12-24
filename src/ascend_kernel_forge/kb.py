@@ -31,6 +31,11 @@ KB_ALIASES = {
     "a100": "nvidia_hopper_ampere.json",
     "sm_80": "nvidia_hopper_ampere.json",
     "sm_90": "nvidia_hopper_ampere.json",
+    "metax": "metax_c550.json",
+    "c550": "metax_c550.json",
+    "c500": "metax_c550.json",
+    "mxmaca": "metax_c550.json",
+    "maca": "metax_c550.json",
     "ml-training": "ml_training_rigor.json",
     "pytorch-train": "ml_training_rigor.json",
     "optimizer": "ml_training_rigor.json",
@@ -432,6 +437,45 @@ def static_lint_kernel_source(
         if "CrossCoreSetFlag<0x0" in code and "AIV" in code:
             warnings.append("Verify CrossCoreSetFlag mode: AIV->AIC in MIX requires mode <0x2>, not <0x0>.")
 
+    elif backend in ("metax-triton", "metax-maca"):
+        if backend == "metax-triton":
+            try:
+                ast.parse(code)
+            except SyntaxError as exc:
+                errors.append(f"Python/Triton syntax error at line {exc.lineno}: {exc.msg}")
+            if "@triton.jit" not in code:
+                errors.append("MetaX Triton candidate must define at least one @triton.jit kernel.")
+            if "tl.program_id" not in code:
+                errors.append("MetaX Triton kernel must index grid blocks via tl.program_id(...).")
+            if re.search(r"input_precision\s*=\s*['\"]ieee['\"]", code):
+                errors.append(
+                    "METAX_FORBID_IEEE_DOT_ON_16BIT: input_precision='ieee' disables native 16-bit MMA on MetaX C550; "
+                    "use tl.dot(..., allow_tf32=False) with FP32 accumulator instead."
+                )
+        smem_cap = int(kb.raw.get("sram_bytes", {}).get("shared_mem_per_ap", 65536))
+        smem_est = _safe_int(spec.get("shared_mem_bytes", 0), 0)
+        head_d = _safe_int(spec.get("BLOCK_D", spec.get("head_dim", 0)), 0) or 0
+        bn = _safe_int(spec.get("BLOCK_N", 0), 0) or 0
+        bm = _safe_int(spec.get("BLOCK_M", 0), 0) or 0
+        stages = _safe_int(spec.get("num_stages", 2), 2) or 2
+        if smem_est is None:
+            errors.append("Non-integer shared_mem_bytes in MetaX tile_spec.")
+        else:
+            # Estimate attention K+V+Q SMEM footprint if explicit bytes not provided:
+            # (BLOCK_M * BLOCK_D + 2 * stages * BLOCK_N * BLOCK_D) * 2 bytes (BF16/FP16)
+            inferred_smem = (bm * head_d + 2 * stages * bn * head_d) * 2 if (head_d > 0 and bn > 0) else 0
+            eff_smem = max(smem_est, inferred_smem)
+            if eff_smem > smem_cap:
+                errors.append(
+                    f"METAX_SMEM_64KB_LIMIT: estimated shared memory {eff_smem}B ({eff_smem // 1024}KB) > "
+                    f"{smem_cap}B (64KB) per-AP cap on MetaX C550 (use BLOCK_N=16 and BLOCK_M=32 for D=256)."
+                )
+            if stages < 2:
+                warnings.append(
+                    "METAX_KEEP_NUM_STAGES_2: num_stages=1 loses software pipelining (~3.8x slower on MetaX C550); "
+                    "shrink BLOCK_N to 16 instead of dropping num_stages."
+                )
+
     elif backend == "nvidia-triton":
         try:
             ast.parse(code)
@@ -478,7 +522,7 @@ def static_lint_kernel_source(
     else:
         errors.append(
             f"Unsupported backend '{backend}'. Expected one of: "
-            "'triton-ascend', 'ascend-c', 'nvidia-triton', 'nvidia-cuda', 'pytorch-train'."
+            "'triton-ascend', 'ascend-c', 'metax-triton', 'metax-maca', 'nvidia-triton', 'nvidia-cuda', 'pytorch-train'."
         )
 
     return StaticKernelLintResult(
