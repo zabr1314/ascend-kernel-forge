@@ -542,7 +542,7 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
     readme = (repo_root / "README.md").read_text(encoding="utf-8")
     for required_proof in (
         "Public Evidence & Upstream Links",
-        "1 merged / 28 open",
+        "1 merged / 31 open",
         "zabr1314/gpumode-ai-kernels",
         "KellerJordan/modded-nanogpt/pull/429",
         "zabr1314/DualPolarMuon",
@@ -551,10 +551,13 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         "flagos-ai/FlagGems-sglang/pull/514",
         "flagos-ai/FlagGems-sglang/pull/515",
         "fla-org/flash-linear-attention/pull/2311",
+        "tile-ai/tilelang-musa/pull/40",
+        "tile-ai/tilelang-musa/pull/41",
         "sgl-project/sgl-kernel-npu/pull/1304",
         "tile-ai/tilelang/pull/5428",
         "tile-ai/TileOPs/pull/3486",
         "tile-ai/TileOPs/pull/3488",
+        "tile-ai/TileOPs/pull/3490",
         "triton-lang/triton-ascend/pull/4053",
         "vllm-project/vllm-ascend/pull/28332",
         "flagos-ai/FlagMega/pull/42",
