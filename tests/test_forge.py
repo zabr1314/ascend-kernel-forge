@@ -66,6 +66,13 @@ def test_plugin_registry_and_multi_domain_kbs():
 
     kb220 = load_kb("dav-c220")
     assert kb220.is_live_verified is True and kb220.aic_cores == 20 and kb220.l1_bytes == 512 * 1024
+    kb220_prompt = kb220.format_prompt_constraints()
+    for bisheng_rule in (
+        "BISHENGIR_AVOID_TRANS_SPLIT",
+        "BISHENGIR_SCALAR_POS_1D_DMA",
+        "BISHENGIR_PERSISTENT_SEQ_COS_SIN_UB",
+    ):
+        assert bisheng_rule in kb220_prompt
 
     kb910c = load_kb("910c")
     assert kb910c.is_live_verified is False and "SKU WARNING" in kb910c.format_prompt_constraints()
@@ -535,7 +542,7 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
     readme = (repo_root / "README.md").read_text(encoding="utf-8")
     for required_proof in (
         "Public Evidence & Upstream Links",
-        "0 merged / 25 open",
+        "1 merged / 28 open",
         "zabr1314/gpumode-ai-kernels",
         "KellerJordan/modded-nanogpt/pull/429",
         "zabr1314/DualPolarMuon",
@@ -544,8 +551,10 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         "flagos-ai/FlagGems-sglang/pull/514",
         "flagos-ai/FlagGems-sglang/pull/515",
         "fla-org/flash-linear-attention/pull/2311",
+        "sgl-project/sgl-kernel-npu/pull/1304",
         "tile-ai/tilelang/pull/5428",
         "tile-ai/TileOPs/pull/3486",
+        "tile-ai/TileOPs/pull/3488",
         "triton-lang/triton-ascend/pull/4053",
         "vllm-project/vllm-ascend/pull/28332",
         "flagos-ai/FlagMega/pull/42",
@@ -560,6 +569,8 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         "gitcode.com/cann/ops-transformer/pull/20573",
         "gitcode.com/cann/ops-nn/pull/21626",
         "gitcode.com/cann/cannbot-knowledge/pull/420",
+        "gitcode.com/cann/cannbot-skills/pull/2268",
+        "gitcode.com/cann/cannbot/pull/756",
         "gitcode.com/cann/cann-bench/pull/738",
         "gitcode.com/cann/cann-bench/issues/599",
     ):
@@ -599,7 +610,12 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         text = cf.read_text(encoding="utf-8")
         assert "Human Decisions" in text, f"Missing Human Decisions section in {cf.name}"
 
-    # 5. Live MetaX C550 32MB Cold-L2 ABBA Ledger + KB/Skill sync (openkda-multi-backend)
+    # 5. Live MetaX C550 32MB Cold-L2 ABBA Ledger + Ascend BiShengIR + KB/Skill sync
+    asc_skill = (repo_root / "skills" / "ascend-dav-c220" / "SKILL.md").read_text(encoding="utf-8")
+    assert "sgl-kernel-npu#1304" in asc_skill and "tl.trans" in asc_skill and "num_vectorcore" in asc_skill
+    assert (repo_root / "hardware_kb" / "dav_c220_910b4.json").read_bytes() == (
+        repo_root / "src" / "ascend_kernel_forge" / "hardware_kb_data" / "dav_c220_910b4.json"
+    ).read_bytes()
     mx_skill = (repo_root / "skills" / "metax-c550-maca" / "SKILL.md").read_text(encoding="utf-8")
     assert "160.9 TFLOPS" in mx_skill and "7.7×" in mx_skill and "FlagGems-sglang#515" in mx_skill and "fla#2311" in mx_skill
     assert "pri_mem_sz" in mx_skill and "num_warps <= 16" in mx_skill

@@ -1,8 +1,14 @@
 """Anti-Cheat Benchmark Log, Immutable Kernel JSON & Multi-Seed ML Training Verifier."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import math
+import os
+import pathlib
 import re
+import stat
+import sys
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -115,11 +121,17 @@ class VerificationReport:
     zero_row_verified: bool = False
     max_observed_q_diff: int = 0
     ml_metrics: dict[str, Any] = field(default_factory=dict)
+    trace_metrics: dict[str, Any] = field(default_factory=dict)
+    workflow_metrics: dict[str, Any] = field(default_factory=dict)
     violations: list[str] = field(default_factory=list)
 
     def summarize(self, regime: str = "L2-COLD") -> dict[str, Any]:
         if self.ml_metrics:
             return dict(self.ml_metrics)
+        if self.trace_metrics:
+            return dict(self.trace_metrics)
+        if self.workflow_metrics:
+            return dict(self.workflow_metrics)
 
         sub = [r for r in self.rows if r.regime == regime and r.pdl_us > 0]
         if sub:
@@ -476,5 +488,347 @@ def verify_ml_training_result(
         k_gt_4096_verified=False,
         nz_baseline_enabled=False,
         ml_metrics=ml_metrics,
+        violations=violations,
+    )
+
+
+def _pure_median(values: list[float]) -> float:
+    ordered = sorted(values)
+    n = len(ordered)
+    mid = n // 2
+    if n % 2 == 1:
+        return ordered[mid]
+    return 0.5 * (ordered[mid - 1] + ordered[mid])
+
+
+def verify_multi_launch_trace(
+    rows: list[dict[str, Any]],
+    *,
+    expected_kernels_per_launch: int = 1,
+    require_complete_launches: bool = True,
+    min_launches: int = 1,
+    allow_duplicate_kernel_names: bool = False,
+) -> VerificationReport:
+    """Fail-closed multi-launch profiler trace verifier (distilled from cann/cannbot-skills#2268).
+
+    Enforces atomic launch grouping so single-spike flat truncation cannot sever
+    multi-kernel launches, NaN/Inf durations cannot collapse medians to 0.0 us,
+    duplicate kernel rows within a launch cannot spoof completeness, and partial
+    CSV corruption cannot be silently skipped.
+    """
+    violations: list[str] = []
+    if expected_kernels_per_launch < 1:
+        violations.append("INVALID_POLICY: expected_kernels_per_launch must be >= 1.")
+    if min_launches < 1:
+        violations.append("INVALID_POLICY: min_launches must be >= 1.")
+    if not isinstance(rows, list) or not rows:
+        violations.append("EMPTY_TRACE_ROWS: no profiler trace rows provided.")
+        return VerificationReport(
+            passed_anti_cheat=False,
+            correctness_shapes=0,
+            max_observed_abs_err=0.0,
+            mutated_replays_verified=False,
+            n_lt_320_verified=False,
+            k_gt_4096_verified=False,
+            nz_baseline_enabled=False,
+            trace_metrics={"valid_launches": 0, "launch_median_us": None},
+            violations=violations,
+        )
+
+    grouped_valid: dict[str, list[float]] = {}
+    seen_kernels: dict[str, set[str]] = {}
+    corrupt_rows = 0
+    non_finite_rows = 0
+    non_positive_rows = 0
+    duplicate_kernel_rows = 0
+
+    for idx, row in enumerate(rows):
+        if not isinstance(row, dict):
+            corrupt_rows += 1
+            violations.append(f"CORRUPT_TRACE_ROW: row {idx} is not a mapping.")
+            continue
+        raw_lid = row.get("launch_id")
+        if raw_lid is None or isinstance(raw_lid, bool) or not str(raw_lid).strip():
+            corrupt_rows += 1
+            violations.append(f"CORRUPT_TRACE_ROW: row {idx} missing valid launch_id.")
+            continue
+        lid = str(raw_lid).strip()
+        grouped_valid.setdefault(lid, [])
+
+        raw_dur = row.get("duration_us")
+        if raw_dur is None or isinstance(raw_dur, bool) or (isinstance(raw_dur, str) and "_" in raw_dur):
+            corrupt_rows += 1
+            violations.append(f"CORRUPT_TRACE_ROW: row {idx} (launch={lid}) has invalid duration_us={raw_dur!r}.")
+            continue
+        try:
+            dur = float(raw_dur)
+        except (TypeError, ValueError):
+            corrupt_rows += 1
+            violations.append(f"CORRUPT_TRACE_ROW: row {idx} (launch={lid}) has unparseable duration_us={raw_dur!r}.")
+            continue
+        if not math.isfinite(dur):
+            non_finite_rows += 1
+            violations.append(f"NON_FINITE_TRACE_DURATION: row {idx} (launch={lid}) has non-finite duration_us={raw_dur!r}.")
+            continue
+        if dur <= 0.0:
+            non_positive_rows += 1
+            violations.append(f"NON_POSITIVE_TRACE_DURATION: row {idx} (launch={lid}) has duration_us={dur} <= 0.")
+            continue
+        raw_kname = row.get("kernel")
+        if isinstance(raw_kname, str) and raw_kname.strip():
+            kname = raw_kname.strip()
+            kset = seen_kernels.setdefault(lid, set())
+            if not allow_duplicate_kernel_names and kname in kset:
+                duplicate_kernel_rows += 1
+                violations.append(
+                    f"DUPLICATE_KERNEL_IN_LAUNCH: row {idx} (launch={lid}) repeats kernel={kname!r}."
+                )
+                continue
+            kset.add(kname)
+        grouped_valid[lid].append(dur)
+
+    complete_totals: list[float] = []
+    incomplete_launches = 0
+    for lid, durs in grouped_valid.items():
+        if len(durs) != expected_kernels_per_launch:
+            incomplete_launches += 1
+            if require_complete_launches:
+                violations.append(
+                    f"INCOMPLETE_LAUNCH_STRUCTURE: launch_id={lid!r} has {len(durs)} valid kernel rows "
+                    f"(expected {expected_kernels_per_launch})."
+                )
+        elif durs:
+            complete_totals.append(sum(durs))
+
+    if len(complete_totals) < min_launches:
+        violations.append(
+            f"INSUFFICIENT_LAUNCHES: only {len(complete_totals)} complete launches "
+            f"(minimum {min_launches} required)."
+        )
+
+    launch_median = _pure_median(complete_totals) if (complete_totals and not violations) else None
+    trace_metrics = {
+        "total_rows": len(rows),
+        "expected_kernels_per_launch": expected_kernels_per_launch,
+        "valid_launches": len(complete_totals),
+        "incomplete_launches": incomplete_launches,
+        "corrupt_rows": corrupt_rows,
+        "non_finite_rows": non_finite_rows,
+        "non_positive_rows": non_positive_rows,
+        "duplicate_kernel_rows": duplicate_kernel_rows,
+        "launch_median_us": round(launch_median, 6) if launch_median is not None else None,
+    }
+    return VerificationReport(
+        passed_anti_cheat=len(violations) == 0,
+        correctness_shapes=len(complete_totals),
+        max_observed_abs_err=0.0,
+        mutated_replays_verified=False,
+        n_lt_320_verified=False,
+        k_gt_4096_verified=False,
+        nz_baseline_enabled=False,
+        trace_metrics=trace_metrics,
+        violations=violations,
+    )
+
+
+_VALID_WORKFLOW_STATES = frozenset({"pending", "in_progress", "verifying", "success", "failed", "aborted"})
+_ALLOWED_WORKFLOW_EDGES: dict[str, frozenset[str]] = {
+    "pending": frozenset({"in_progress", "failed", "aborted"}),
+    "in_progress": frozenset({"verifying", "success", "failed", "aborted"}),
+    "verifying": frozenset({"success", "failed", "aborted"}),
+    "success": frozenset(),
+    "failed": frozenset(),
+    "aborted": frozenset(),
+}
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+_DARWIN_SYSTEM_SYMLINKS = frozenset({"/var", "/tmp", "/etc"})
+
+
+def _path_has_symlink_component(path: pathlib.Path, *, base: pathlib.Path | None = None) -> bool:
+    """Return True if any traversed path component is a symlink (excluding macOS /var,/tmp,/etc root aliases)."""
+    if base is not None:
+        cur = base
+        for part in path.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return True
+        return False
+    if path.is_absolute():
+        cur = pathlib.Path(path.anchor)
+        for part in path.parts[1:]:
+            cur = cur / part
+            if cur.is_symlink() and not (sys.platform == "darwin" and str(cur) in _DARWIN_SYSTEM_SYMLINKS):
+                return True
+        return False
+    cur = pathlib.Path.cwd()
+    for part in path.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def _read_regular_file_nofollow(path: pathlib.Path) -> tuple[bytes | None, str | None]:
+    """Open and read a regular file with O_NOFOLLOW|O_NONBLOCK + fstat(S_ISREG) to defeat symlink/FIFO hangs & TOCTOU."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        if exc.errno in (getattr(os, "ELOOP", 62), getattr(os, "EMLINK", 31)):
+            return None, "SYMLINK"
+        return None, f"OPEN_FAILED:{exc.strerror or exc}"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "NOT_REGULAR_FILE"
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            return fh.read(), None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def verify_workflow_state_transition(
+    state_record: dict[str, Any],
+    *,
+    artifact_root: pathlib.Path | None = None,
+    require_verification_passed: bool = True,
+    allow_retry_from_failed: bool = False,
+) -> VerificationReport:
+    """Fail-closed workflow finish gate & artifact SHA-256 verifier (distilled from cann/cannbot#756).
+
+    Enforces a strict finite-state-machine transition graph (blocking direct
+    `pending -> success` jumps and terminal state re-entry), requires boolean
+    `verification_passed=True`, and verifies on-disk artifact SHA-256 digests
+    with symlink-traversal & O_NOFOLLOW/S_ISREG checks. Pass `artifact_root`
+    whenever strict directory confinement is required.
+    """
+    violations: list[str] = []
+    if not isinstance(state_record, dict):
+        return VerificationReport(
+            passed_anti_cheat=False,
+            correctness_shapes=0,
+            max_observed_abs_err=0.0,
+            mutated_replays_verified=False,
+            n_lt_320_verified=False,
+            k_gt_4096_verified=False,
+            nz_baseline_enabled=False,
+            workflow_metrics={"status": None, "verified_artifacts": 0},
+            violations=["INVALID_STATE_RECORD: state_record must be a mapping."],
+        )
+
+    status = state_record.get("status")
+    if not isinstance(status, str) or status not in _VALID_WORKFLOW_STATES:
+        violations.append(f"INVALID_STATE_TRANSITION: unsupported status={status!r}.")
+        status_str = str(status)
+    else:
+        status_str = status
+
+    transitions = state_record.get("transitions")
+    valid_transitions: list[str] = []
+    if not isinstance(transitions, list) or not transitions or not all(
+        isinstance(s, str) and s in _VALID_WORKFLOW_STATES for s in transitions
+    ):
+        violations.append("INVALID_STATE_TRANSITION: transitions history missing or contains unknown states.")
+    else:
+        valid_transitions = transitions
+        if valid_transitions[0] not in ("pending", "in_progress"):
+            violations.append(
+                f"INVALID_STATE_TRANSITION: illegal initial state {valid_transitions[0]!r} in {valid_transitions}."
+            )
+        if valid_transitions[-1] != status_str:
+            violations.append(
+                f"INVALID_STATE_TRANSITION: terminal transition {valid_transitions[-1]!r} "
+                f"does not match status {status_str!r}."
+            )
+        for prev_s, next_s in zip(valid_transitions, valid_transitions[1:]):
+            allowed = _ALLOWED_WORKFLOW_EDGES[prev_s]
+            if next_s not in allowed and not (allow_retry_from_failed and prev_s == "failed" and next_s == "in_progress"):
+                violations.append(
+                    f"INVALID_STATE_TRANSITION: illegal edge {prev_s!r} -> {next_s!r} in {valid_transitions}."
+                )
+        if status_str == "success" and "in_progress" not in valid_transitions:
+            violations.append(
+                "INVALID_STATE_TRANSITION: cannot reach 'success' without passing through 'in_progress'."
+            )
+
+    verified_artifacts = 0
+    if status_str == "success":
+        if require_verification_passed and state_record.get("verification_passed") is not True:
+            violations.append(
+                "MISSING_VERIFICATION_GATE: finish --status success requires verification_passed=True."
+            )
+
+        artifacts = state_record.get("artifacts")
+        if not isinstance(artifacts, dict) or not artifacts:
+            violations.append(
+                "MISSING_ARTIFACTS: finish --status success requires a non-empty SHA-256 artifact manifest."
+            )
+        else:
+            resolved_root = artifact_root.resolve() if artifact_root is not None else None
+            for raw_path, expected_hex in artifacts.items():
+                if not isinstance(raw_path, str) or not raw_path.strip():
+                    violations.append("INVALID_ARTIFACT_PATH: empty artifact path in manifest.")
+                    continue
+                if not isinstance(expected_hex, str) or len(expected_hex) != 64 or not all(c in _HEX_CHARS for c in expected_hex):
+                    violations.append(f"INVALID_ARTIFACT_DIGEST: {raw_path!r} does not have a valid 64-hex SHA-256.")
+                    continue
+
+                rel = pathlib.Path(raw_path)
+                if resolved_root is not None:
+                    if rel.is_absolute() or ".." in rel.parts:
+                        violations.append(f"ARTIFACT_PATH_ESCAPE: {raw_path!r} escapes artifact_root.")
+                        continue
+                    if _path_has_symlink_component(rel, base=resolved_root):
+                        violations.append(f"ARTIFACT_SYMLINK_REJECTED: {raw_path!r} traverses a symlink.")
+                        continue
+                    target_path = resolved_root / rel
+                    try:
+                        target_path.resolve().relative_to(resolved_root)
+                    except ValueError:
+                        violations.append(f"ARTIFACT_PATH_ESCAPE: {raw_path!r} resolves outside artifact_root.")
+                        continue
+                else:
+                    if ".." in rel.parts:
+                        violations.append(f"ARTIFACT_PATH_ESCAPE: {raw_path!r} contains parent traversal '..'.")
+                        continue
+                    if _path_has_symlink_component(rel, base=None):
+                        violations.append(f"ARTIFACT_SYMLINK_REJECTED: {raw_path!r} traverses a symlink.")
+                        continue
+                    target_path = rel if rel.is_absolute() else (pathlib.Path.cwd() / rel)
+
+                data, read_err = _read_regular_file_nofollow(target_path)
+                if read_err == "SYMLINK":
+                    violations.append(f"ARTIFACT_SYMLINK_REJECTED: {raw_path!r} is a symlink.")
+                    continue
+                if read_err is not None or data is None:
+                    violations.append(f"ARTIFACT_MISSING: {raw_path!r} is missing or not a regular file ({read_err}).")
+                    continue
+                if not data:
+                    violations.append(f"ARTIFACT_EMPTY: {raw_path!r} is 0 bytes.")
+                    continue
+                actual_hex = hashlib.sha256(data).hexdigest()
+                if not hmac.compare_digest(actual_hex.lower(), expected_hex.lower()):
+                    violations.append(
+                        f"ARTIFACT_SHA256_MISMATCH: {raw_path!r} expected {expected_hex[:12]}... got {actual_hex[:12]}..."
+                    )
+                    continue
+                verified_artifacts += 1
+
+    workflow_metrics = {
+        "status": status_str,
+        "transitions_count": len(valid_transitions),
+        "verified_artifacts": verified_artifacts,
+    }
+    return VerificationReport(
+        passed_anti_cheat=len(violations) == 0,
+        correctness_shapes=verified_artifacts,
+        max_observed_abs_err=0.0,
+        mutated_replays_verified=False,
+        n_lt_320_verified=False,
+        k_gt_4096_verified=False,
+        nz_baseline_enabled=False,
+        workflow_metrics=workflow_metrics,
         violations=violations,
     )

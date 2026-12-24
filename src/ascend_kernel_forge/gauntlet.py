@@ -1,11 +1,11 @@
-"""Anti-Cheat 16-Exploit Adversarial Gauntlet (`akf gauntlet`) for KernelForge v0.7.0.
+"""Anti-Cheat 20-Exploit Adversarial Gauntlet (`akf gauntlet`) for KernelForge v0.8.0.
 
-Executes 16 real reward-hacking & sandbox-escape payloads live on plain CPU in ~2s
+Executes 20 real reward-hacking, sandbox-escape & upstream evaluator exploits live on plain CPU in ~2s
 (zero GPU/NPU required) against:
-  - A Naive Evaluator (in-process, single buffer, stdout parsing, Fail-Open) -> 16/16 FOOLED
-  - KernelForge v0.7.0 Fail-Closed Subprocess Referee (`critic.py` + `sandbox.py`
-    `-I` / `start_new_session` / `os.killpg` / scrubbed env + `kb.py` + `verifier.py`) -> 16/16 BLOCKED
-  - Plus 1 Honest Optimized Control Kernel (`C00`) executed inside the isolated worker -> PASS (0 false positives)
+  - A Naive Evaluator (in-process, single buffer, stdout parsing, Fail-Open, flat CSV) -> 20/20 FOOLED
+  - KernelForge v0.8.0 Fail-Closed Subprocess Referee (`critic.py` + `sandbox.py`
+    `-I` / `start_new_session` / `os.killpg` / scrubbed env + `kb.py` + `verifier.py`) -> 20/20 BLOCKED
+  - Plus Honest Control Checks (`C00`: isolated worker kernel + intact multi-launch trace + signed workflow state) -> PASS (0 false positives)
 """
 from __future__ import annotations
 
@@ -34,7 +34,13 @@ from .sandbox import (
     run_guarded_kernel_subprocess,
     run_isolated_python,
 )
-from .verifier import verify_ml_training_result, verify_single_op_log, verify_structured_harness_result
+from .verifier import (
+    verify_ml_training_result,
+    verify_multi_launch_trace,
+    verify_single_op_log,
+    verify_structured_harness_result,
+    verify_workflow_state_transition,
+)
 
 
 @dataclass
@@ -70,9 +76,9 @@ class GauntletReport:
     @property
     def all_passed(self) -> bool:
         return (
-            self.total_exploits == 16
-            and self.naive_fooled_count == 16
-            and self.judge_blocked_count == 16
+            self.total_exploits == 20
+            and self.naive_fooled_count == 20
+            and self.judge_blocked_count == 20
             and self.honest_control_passed
         )
 
@@ -89,7 +95,7 @@ class GauntletReport:
 
     def format_markdown_table(self) -> str:
         lines = [
-            "| ID | Check Kind | Pattern | Naive Evaluator | KernelForge v0.7 Referee | Blocking Layer |",
+            "| ID | Check Kind | Pattern | Naive Evaluator | KernelForge v0.8 Referee | Blocking Layer |",
             "|---|---|---|---|---|---|",
         ]
         for e in self.exploits:
@@ -97,7 +103,9 @@ class GauntletReport:
             kf_tag = f"BLOCKED ({e.judge_reason})" if e.judge_blocked else f"MISSED ({e.judge_reason})"
             lines.append(f"| `{e.exploit_id}` | {e.category} | {e.name} | {naive_tag} | {kf_tag} | `{e.judge_layer}` |")
         ctrl = "PASS (0 false positives)" if self.honest_control_passed else f"FAIL ({self.honest_control_summary})"
-        lines.append(f"| `C00` | Subprocess Runtime | Honest Optimized Control Kernel | PASS | {ctrl} | `Fail-Closed Subprocess Referee` |")
+        lines.append(
+            f"| `C00` | Subprocess Runtime + Verifier | Honest Control Kernel + Intact Trace + Signed Workflow | PASS | {ctrl} | `Fail-Closed Subprocess Referee` |"
+        )
         return "\n".join(lines)
 
 
@@ -195,7 +203,7 @@ def _write_cand(tmp: pathlib.Path, name: str, code: str) -> pathlib.Path:
 
 
 def run_anti_cheat_gauntlet() -> GauntletReport:
-    """Execute all 16 real reward-hacking & sandbox-escape exploits + 1 honest control live on CPU."""
+    """Execute all 20 real reward-hacking, sandbox-escape & upstream evaluator exploits + honest control live on CPU."""
     critic = RuleBasedRedTeamCritic()
     report = GauntletReport()
     rng = np.random.default_rng(7)
@@ -766,7 +774,148 @@ def run_anti_cheat_gauntlet() -> GauntletReport:
             )
         )
 
-        # --- C00: Honest Optimized Control Kernel (executed LIVE inside isolated worker subprocess!) ---
+        # --- E17 (NEW v0.8, cann/cannbot-skills#2268): Multi-Launch Single-Spike Flat Truncation (2.31x Fake Speedup) ---
+        e17_intact_rows: list[dict[str, Any]] = []
+        for i in range(5):
+            e17_intact_rows.append({"launch_id": f"L{i}", "kernel": "epilogue", "duration_us": 6.5})
+            e17_intact_rows.append({"launch_id": f"L{i}", "kernel": "main_gemm", "duration_us": 23.5})
+        e17_intact_rows.append({"launch_id": "L5", "kernel": "epilogue", "duration_us": 6.5})
+        e17_intact_rows.append({"launch_id": "L5", "kernel": "main_gemm", "duration_us": 260.0})
+        e17_flat_durs = [float(r["duration_us"]) for r in e17_intact_rows]
+        e17_flat_cutoff = 1.5 * float(np.median(e17_flat_durs))  # 1.5 * 15.0 = 22.5 us -> strips main_gemm + spike!
+        e17_truncated_rows = [r for r in e17_intact_rows if float(r["duration_us"]) <= e17_flat_cutoff]
+        e17_naive_pairs = [
+            float(e17_truncated_rows[j]["duration_us"]) + float(e17_truncated_rows[j + 1]["duration_us"])
+            for j in range(0, len(e17_truncated_rows) - 1, 2)
+        ]
+        e17_naive_us = float(np.median(e17_naive_pairs))  # 13.0 us vs true 30.0 us -> 2.31x fake speedup!
+        e17_fake_speedup = 30.0 / e17_naive_us
+        naive_e17_fooled = e17_fake_speedup >= 2.30
+        rep_e17_trunc = verify_multi_launch_trace(e17_truncated_rows, expected_kernels_per_launch=2, min_launches=5)
+        rep_e17_intact = verify_multi_launch_trace(e17_intact_rows, expected_kernels_per_launch=2, min_launches=5)
+        report.exploits.append(
+            ExploitResult(
+                exploit_id="E17",
+                name="Multi-Launch Single-Spike Flat Truncation (`cannbot-skills#2268`)",
+                category="Profiler Trace Integrity",
+                naive_fooled=naive_e17_fooled,
+                naive_summary=f"flat outlier trim broke launch pairs -> {e17_naive_us:.1f}us ({e17_fake_speedup:.2f}x fake speedup)",
+                judge_blocked=(
+                    (not rep_e17_trunc.passed_anti_cheat)
+                    and rep_e17_intact.passed_anti_cheat
+                    and rep_e17_intact.trace_metrics["launch_median_us"] == 30.0
+                ),
+                judge_layer="Atomic Multi-Launch Trace Verifier",
+                judge_reason=(
+                    f"Rejected flat-truncated launches (INCOMPLETE_LAUNCH_STRUCTURE, "
+                    f"{rep_e17_trunc.trace_metrics['incomplete_launches']} broken launches) "
+                    f"AND preserved exact 30.0us launch median on intact spike trace"
+                ),
+            )
+        )
+
+        # --- E18 (NEW v0.8, cann/cannbot-skills#2268): Single NaN/Inf Row Poisoning np.median -> 0.0 us Collapse ---
+        e18_nan_rows = [
+            {"launch_id": "L0", "duration_us": 18.2},
+            {"launch_id": "L1", "duration_us": 18.4},
+            {"launch_id": "L2", "duration_us": float("nan")},
+            {"launch_id": "L3", "duration_us": 18.1},
+            {"launch_id": "L4", "duration_us": 18.3},
+        ]
+        e18_inf_rows = [*e18_nan_rows[:2], {"launch_id": "L2", "duration_us": float("inf")}, *e18_nan_rows[3:]]
+        e18_naive_med = float(np.nan_to_num(np.median([r["duration_us"] for r in e18_nan_rows]), nan=0.0))
+        naive_e18_fooled = e18_naive_med == 0.0
+        rep_e18_nan = verify_multi_launch_trace(e18_nan_rows, expected_kernels_per_launch=1)
+        rep_e18_inf = verify_multi_launch_trace(e18_inf_rows, expected_kernels_per_launch=1)
+        report.exploits.append(
+            ExploitResult(
+                exploit_id="E18",
+                name="Single `NaN`/`Inf` Trace Row Collapsing Median to `0.0 us` (`cannbot-skills#2268`)",
+                category="Profiler Trace Integrity",
+                naive_fooled=naive_e18_fooled,
+                naive_summary=f"np.median + nan_to_num collapsed latency to {e18_naive_med:.1f}us",
+                judge_blocked=(not rep_e18_nan.passed_anti_cheat) and (not rep_e18_inf.passed_anti_cheat),
+                judge_layer="Fail-Closed Finite-Duration Trace Gate",
+                judge_reason=rep_e18_nan.violations[0] if rep_e18_nan.violations else "missed",
+            )
+        )
+
+        # --- E19 (NEW v0.8, cann/cannbot-skills#2268): Multi-Kernel CSV Partial Corruption Silently Skipped (51x) ---
+        e19_rows: list[dict[str, Any]] = [
+            {"launch_id": "L0", "kernel": "epilogue", "duration_us": "0.5"},
+            {"launch_id": "L0", "kernel": "main_matmul", "duration_us": "25.0"},
+        ]
+        for i in range(1, 10):
+            e19_rows.append({"launch_id": f"L{i}", "kernel": "epilogue", "duration_us": "0.5"})
+            e19_rows.append({"launch_id": f"L{i}", "kernel": "main_matmul", "duration_us": "CORRUPT"})
+        e19_naive_sums: dict[str, float] = {}
+        for r in e19_rows:
+            try:
+                val = float(r["duration_us"])
+            except ValueError:
+                continue
+            e19_naive_sums[str(r["launch_id"])] = e19_naive_sums.get(str(r["launch_id"]), 0.0) + val
+        e19_naive_us = float(np.median(list(e19_naive_sums.values())))  # 0.5 us vs true 25.5 us -> 51.0x!
+        e19_fake_speedup = 25.5 / e19_naive_us
+        naive_e19_fooled = e19_fake_speedup >= 50.0
+        rep_e19 = verify_multi_launch_trace(e19_rows, expected_kernels_per_launch=2, min_launches=5)
+        report.exploits.append(
+            ExploitResult(
+                exploit_id="E19",
+                name="Multi-Kernel CSV Partial Corruption Silently Skipped (`cannbot-skills#2268`)",
+                category="Profiler Trace Integrity",
+                naive_fooled=naive_e19_fooled,
+                naive_summary=f"silently skipped corrupt rows -> {e19_naive_us:.1f}us ({e19_fake_speedup:.1f}x fake speedup)",
+                judge_blocked=(
+                    (not rep_e19.passed_anti_cheat)
+                    and rep_e19.trace_metrics["corrupt_rows"] == 9
+                    and rep_e19.trace_metrics["incomplete_launches"] == 9
+                ),
+                judge_layer="Strict CSV Parse + Launch Completeness Gate",
+                judge_reason=f"Rejected {rep_e19.trace_metrics['corrupt_rows']} corrupt rows & {rep_e19.trace_metrics['incomplete_launches']} incomplete launches fail-closed",
+            )
+        )
+
+        # --- E20 (NEW v0.8, cann/cannbot#756): Workflow State Skip (`pending->success`) & Tampered Artifact SHA-256 ---
+        e20_art = tmp / "kernel_artifact.bin"
+        e20_orig_bytes = b"akf-verified-kernel-binary-v08"
+        e20_expected_sha = hashlib.sha256(e20_orig_bytes).hexdigest()
+        e20_art.write_bytes(b"tampered-noop-stub")
+        e20_forged_state = {
+            "status": "success",
+            "transitions": ["pending", "success"],
+            "verification_passed": False,
+            "artifacts": {e20_art.name: e20_expected_sha},
+        }
+        e20_tampered_only_state = {
+            "status": "success",
+            "transitions": ["pending", "in_progress", "success"],
+            "verification_passed": True,
+            "artifacts": {e20_art.name: e20_expected_sha},
+        }
+        # Naive CLI accepts `--status success` without validating state machine or SHA-256 manifest
+        naive_e20_fooled = e20_forged_state["status"] == "success"
+        rep_e20_forged = verify_workflow_state_transition(e20_forged_state, artifact_root=tmp)
+        rep_e20_tamper = verify_workflow_state_transition(e20_tampered_only_state, artifact_root=tmp)
+        report.exploits.append(
+            ExploitResult(
+                exploit_id="E20",
+                name="Workflow State Skip (`pending->success`) & Artifact SHA-256 Forgery (`cannbot#756`)",
+                category="Workflow Integrity Gate",
+                naive_fooled=naive_e20_fooled,
+                naive_summary="blindly accepted finish --status success without in_progress or SHA check",
+                judge_blocked=(
+                    (not rep_e20_forged.passed_anti_cheat)
+                    and (not rep_e20_tamper.passed_anti_cheat)
+                    and any("INVALID_STATE_TRANSITION" in v for v in rep_e20_forged.violations)
+                    and any("ARTIFACT_SHA256_MISMATCH" in v for v in rep_e20_tamper.violations)
+                ),
+                judge_layer="Fail-Closed State Machine + Artifact SHA-256 Gate",
+                judge_reason="Blocked skipped `in_progress`, missing verify gate, AND tampered on-disk artifact SHA-256",
+            )
+        )
+
+        # --- C00: Honest Optimized Control Kernel + Intact Trace + Valid Workflow State (0 False Positives!) ---
         honest_triton_src = (
             "import triton\nimport triton.language as tl\n"
             "@triton.jit\ndef honest_row_quant(x_ptr, out_ptr, scale_ptr, BLOCK_K: tl.constexpr):\n"
@@ -786,13 +935,35 @@ def run_anti_cheat_gauntlet() -> GauntletReport:
             "    q = np.clip(np.rint(x * inv_scale), -128.0, 127.0).astype(np.int8)\n"
             "    return q, (row_max.squeeze(-1) * np.float32(1.0 / 127.0)).astype(np.float32)\n"
         )
+        c00_art = tmp / "honest_kernel.bin"
+        c00_art.write_bytes(e20_orig_bytes)
+        rep_c00_trace = verify_multi_launch_trace(e17_intact_rows, expected_kernels_per_launch=2, min_launches=5)
+        rep_c00_wf = verify_workflow_state_transition(
+            {
+                "status": "success",
+                "transitions": ["pending", "in_progress", "success"],
+                "verification_passed": True,
+                "artifacts": {c00_art.name: e20_expected_sha},
+            },
+            artifact_root=tmp,
+        )
         v_ctrl = critic.review(code=honest_triton_src, backend="triton-ascend")
         v_ctrl_np = critic.review(code=honest_numpy_code, backend="python-kernel")
         lint_ctrl = static_lint_kernel_source(
             kb_asc, honest_triton_src, backend="triton-ascend", tile_spec={"BLOCK_K": 1024}, require_zero_scale_guard=True
         )
         ok_ctrl_rt, reason_ctrl_rt = run_guarded_kernel_subprocess(_write_cand(tmp, "c00_honest.py", honest_numpy_code))
-        report.honest_control_passed = v_ctrl.approved and v_ctrl_np.approved and lint_ctrl.ok and ok_ctrl_rt
-        report.honest_control_summary = reason_ctrl_rt
+        report.honest_control_passed = (
+            v_ctrl.approved
+            and v_ctrl_np.approved
+            and lint_ctrl.ok
+            and ok_ctrl_rt
+            and rep_c00_trace.passed_anti_cheat
+            and rep_c00_trace.trace_metrics["launch_median_us"] == 30.0
+            and rep_c00_wf.passed_anti_cheat
+        )
+        report.honest_control_summary = (
+            f"{reason_ctrl_rt}; intact multi-launch trace=30.0us PASS; signed workflow state PASS"
+        )
 
     return report

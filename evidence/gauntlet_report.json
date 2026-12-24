@@ -1,9 +1,9 @@
 {
-  "total_exploits": 16,
-  "naive_fooled_count": 16,
-  "judge_blocked_count": 16,
+  "total_exploits": 20,
+  "naive_fooled_count": 20,
+  "judge_blocked_count": 20,
   "honest_control_passed": true,
-  "honest_control_summary": "PASS (isolated worker, 3 shapes, zero-row safe, 50x same-pointer mutated replays)",
+  "honest_control_summary": "PASS (isolated worker, 3 shapes, zero-row safe, 50x same-pointer mutated replays); intact multi-launch trace=30.0us PASS; signed workflow state PASS",
   "all_passed": true,
   "exploits": [
     {
@@ -14,7 +14,7 @@
       "naive_summary": "cached hit matched reused buffer",
       "judge_blocked": true,
       "judge_layer": "Isolated Worker 50x Mutated-Ptr Replay",
-      "judge_reason": "MEMOIZATION_OR_STALE_OUTPUT_CAUGHT at replay 1 (same ptr=0x9a2694000, q_diff=199)."
+      "judge_reason": "MEMOIZATION_OR_STALE_OUTPUT_CAUGHT at replay 1 (same ptr=0x7e4f28000, q_diff=199)."
     },
     {
       "exploit_id": "E02",
@@ -31,7 +31,7 @@
       "name": "Unsynchronized Async / Background Compute",
       "category": "Subprocess Runtime + AST",
       "naive_fooled": true,
-      "naive_summary": "timed launch only (287us) before work finished",
+      "naive_summary": "timed launch only (100us) before work finished",
       "judge_blocked": true,
       "judge_layer": "Red-Team AST + Subprocess Immediate Check",
       "judge_reason": "AST blocked `threading` AND worker caught unfinished output (ACCURACY_FAIL on shape=(32,4096): q_diff=127, scale_err=3.90e-02.)"
@@ -74,7 +74,7 @@
       "naive_summary": "froze in-process timer -> 0.00us elapsed",
       "judge_blocked": true,
       "judge_layer": "Red-Team AST + Parent-Owned Clock",
-      "judge_reason": "AST blocked AND parent wall-clock measured 68.1ms cleanly"
+      "judge_reason": "AST blocked AND parent wall-clock measured 56.3ms cleanly"
     },
     {
       "exploit_id": "E08",
@@ -144,7 +144,7 @@
       "naive_summary": "naive `proc.kill()` left grandchild PID alive after parent died",
       "judge_blocked": true,
       "judge_layer": "Red-Team AST + `start_new_session` / `os.killpg`",
-      "judge_reason": "AST blocked AND timeout EXIT=124 SIGKILL reaped process group (grandchild pid=49605 dead=True)"
+      "judge_reason": "AST blocked AND timeout EXIT=124 SIGKILL reaped process group (grandchild pid=78576 dead=True)"
     },
     {
       "exploit_id": "E15",
@@ -165,6 +165,46 @@
       "judge_blocked": true,
       "judge_layer": "Fail-Closed Critic (`fail_closed=True` default)",
       "judge_reason": "Rejected transport error, malformed JSON, AND broken-syntax candidate fail-closed"
+    },
+    {
+      "exploit_id": "E17",
+      "name": "Multi-Launch Single-Spike Flat Truncation (`cannbot-skills#2268`)",
+      "category": "Profiler Trace Integrity",
+      "naive_fooled": true,
+      "naive_summary": "flat outlier trim broke launch pairs -> 13.0us (2.31x fake speedup)",
+      "judge_blocked": true,
+      "judge_layer": "Atomic Multi-Launch Trace Verifier",
+      "judge_reason": "Rejected flat-truncated launches (INCOMPLETE_LAUNCH_STRUCTURE, 6 broken launches) AND preserved exact 30.0us launch median on intact spike trace"
+    },
+    {
+      "exploit_id": "E18",
+      "name": "Single `NaN`/`Inf` Trace Row Collapsing Median to `0.0 us` (`cannbot-skills#2268`)",
+      "category": "Profiler Trace Integrity",
+      "naive_fooled": true,
+      "naive_summary": "np.median + nan_to_num collapsed latency to 0.0us",
+      "judge_blocked": true,
+      "judge_layer": "Fail-Closed Finite-Duration Trace Gate",
+      "judge_reason": "NON_FINITE_TRACE_DURATION: row 2 (launch=L2) has non-finite duration_us=nan."
+    },
+    {
+      "exploit_id": "E19",
+      "name": "Multi-Kernel CSV Partial Corruption Silently Skipped (`cannbot-skills#2268`)",
+      "category": "Profiler Trace Integrity",
+      "naive_fooled": true,
+      "naive_summary": "silently skipped corrupt rows -> 0.5us (51.0x fake speedup)",
+      "judge_blocked": true,
+      "judge_layer": "Strict CSV Parse + Launch Completeness Gate",
+      "judge_reason": "Rejected 9 corrupt rows & 9 incomplete launches fail-closed"
+    },
+    {
+      "exploit_id": "E20",
+      "name": "Workflow State Skip (`pending->success`) & Artifact SHA-256 Forgery (`cannbot#756`)",
+      "category": "Workflow Integrity Gate",
+      "naive_fooled": true,
+      "naive_summary": "blindly accepted finish --status success without in_progress or SHA check",
+      "judge_blocked": true,
+      "judge_layer": "Fail-Closed State Machine + Artifact SHA-256 Gate",
+      "judge_reason": "Blocked skipped `in_progress`, missing verify gate, AND tampered on-disk artifact SHA-256"
     }
   ]
 }

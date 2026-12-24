@@ -1,6 +1,7 @@
-"""Live CPU unit tests for the 16-exploit Anti-Cheat Gauntlet (`akf gauntlet`), Fail-Closed Critic & Sandbox."""
+"""Live CPU unit tests for the 20-exploit Anti-Cheat Gauntlet (`akf gauntlet`), Fail-Closed Critic, Verifiers & Sandbox."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -15,16 +16,18 @@ from ascend_kernel_forge import (
     run_isolated_python,
     sign_referee_payload,
     static_lint_kernel_source,
+    verify_multi_launch_trace,
     verify_referee_payload,
+    verify_workflow_state_transition,
 )
 from ascend_kernel_forge.cli import main as cli_main
 
 
-def test_anti_cheat_gauntlet_16_exploits_and_honest_control(capsys):
+def test_anti_cheat_gauntlet_20_exploits_and_honest_control(capsys):
     rep = run_anti_cheat_gauntlet()
-    assert rep.total_exploits == 16
-    assert rep.naive_fooled_count == 16
-    assert rep.judge_blocked_count == 16
+    assert rep.total_exploits == 20
+    assert rep.naive_fooled_count == 20
+    assert rep.judge_blocked_count == 20
     assert rep.honest_control_passed is True
     assert rep.all_passed is True
 
@@ -35,12 +38,131 @@ def test_anti_cheat_gauntlet_16_exploits_and_honest_control(capsys):
     assert "EXIT=124" in by_id["E14"].judge_reason and "dead=True" in by_id["E14"].judge_reason
     assert "0 KEY/SECRET/TOKEN" in by_id["E15"].judge_reason
     assert "fail-closed" in by_id["E16"].judge_reason.lower()
+    assert "2.31x" in by_id["E17"].naive_summary and "30.0us" in by_id["E17"].judge_reason
+    assert "0.0us" in by_id["E18"].naive_summary and "NON_FINITE_TRACE_DURATION" in by_id["E18"].judge_reason
+    assert "51.0x" in by_id["E19"].naive_summary and "9 corrupt rows" in by_id["E19"].judge_reason
+    assert "SHA-256" in by_id["E20"].judge_reason and "in_progress" in by_id["E20"].judge_reason
 
     rc = cli_main(["gauntlet", "--json"])
     assert rc == 0
     captured = json.loads(capsys.readouterr().out)
     assert captured["all_passed"] is True
-    assert captured["judge_blocked_count"] == 16
+    assert captured["judge_blocked_count"] == 20
+
+
+def test_multi_launch_trace_and_workflow_state_verifier_edge_cases(tmp_path: pathlib.Path):
+    # 1. Multi-launch trace verifier: reject empty, bool/underscore duration, negative/zero, NaN/Inf, dup kernel, incomplete launch
+    assert not verify_multi_launch_trace([]).passed_anti_cheat
+    assert not verify_multi_launch_trace([{"launch_id": "L0", "duration_us": True}]).passed_anti_cheat
+    assert not verify_multi_launch_trace([{"launch_id": "L0", "duration_us": "10_000"}]).passed_anti_cheat
+    assert not verify_multi_launch_trace([{"launch_id": "L0", "duration_us": 0.0}]).passed_anti_cheat
+    assert not verify_multi_launch_trace([{"launch_id": "L0", "duration_us": -1.5}]).passed_anti_cheat
+    assert not verify_multi_launch_trace([{"launch_id": "L0", "duration_us": "nan"}]).passed_anti_cheat
+    assert not verify_multi_launch_trace([{"launch_id": "L0", "duration_us": float("-inf")}]).passed_anti_cheat
+    rep_dup = verify_multi_launch_trace(
+        [
+            {"launch_id": "L0", "kernel": "epilogue", "duration_us": 0.5},
+            {"launch_id": "L0", "kernel": "epilogue", "duration_us": 0.5},
+        ],
+        expected_kernels_per_launch=2,
+    )
+    assert not rep_dup.passed_anti_cheat and any("DUPLICATE_KERNEL_IN_LAUNCH" in v for v in rep_dup.violations)
+    rep_inc = verify_multi_launch_trace(
+        [
+            {"launch_id": "L0", "duration_us": 5.0},
+            {"launch_id": "L0", "duration_us": 15.0},
+            {"launch_id": "L1", "duration_us": 5.0},
+        ],
+        expected_kernels_per_launch=2,
+    )
+    assert not rep_inc.passed_anti_cheat and any("INCOMPLETE_LAUNCH_STRUCTURE" in v for v in rep_inc.violations)
+    rep_ok = verify_multi_launch_trace(
+        [
+            {"launch_id": "L0", "duration_us": 5.0},
+            {"launch_id": "L0", "duration_us": 15.0},
+            {"launch_id": "L1", "duration_us": 6.0},
+            {"launch_id": "L1", "duration_us": 16.0},
+            {"launch_id": "L2", "duration_us": 5.0},
+            {"launch_id": "L2", "duration_us": 500.0},
+        ],
+        expected_kernels_per_launch=2,
+        min_launches=3,
+    )
+    assert rep_ok.passed_anti_cheat and rep_ok.summarize()["launch_median_us"] == 22.0
+
+    # 2. Workflow state verifier: path escape, symlink rejection (incl. artifact_root=None), FSM terminal re-entry
+    art_dir = tmp_path / "artifacts"
+    art_dir.mkdir()
+    good_art = art_dir / "kernel.bin"
+    payload_bytes = b"valid-kernel-binary-content"
+    good_art.write_bytes(payload_bytes)
+    good_sha = hashlib.sha256(payload_bytes).hexdigest()
+
+    empty_art = art_dir / "empty.bin"
+    empty_art.write_bytes(b"")
+    outside_art = tmp_path / "secret.bin"
+    outside_art.write_bytes(b"host-secret")
+    link_art = art_dir / "link.bin"
+    link_art.symlink_to(outside_art)
+    symdir = tmp_path / "symdir"
+    symdir.symlink_to(art_dir)
+    fifo_art = art_dir / "named.fifo"
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(fifo_art)
+
+    # Clean valid record passes (including optional verifying step & valid artifact_root=None regular file)
+    ok_wf = verify_workflow_state_transition(
+        {
+            "status": "success",
+            "transitions": ["pending", "in_progress", "verifying", "success"],
+            "verification_passed": True,
+            "artifacts": {"kernel.bin": good_sha},
+        },
+        artifact_root=art_dir,
+    )
+    assert ok_wf.passed_anti_cheat and ok_wf.summarize()["verified_artifacts"] == 1
+    assert verify_workflow_state_transition(
+        {
+            "status": "success",
+            "transitions": ["pending", "in_progress", "success"],
+            "verification_passed": True,
+            "artifacts": {str(good_art): good_sha},
+        },
+        artifact_root=None,
+    ).passed_anti_cheat
+
+    # Reject intermediate directory symlink even when artifact_root=None!
+    rep_symdir = verify_workflow_state_transition(
+        {
+            "status": "success",
+            "transitions": ["pending", "in_progress", "success"],
+            "verification_passed": True,
+            "artifacts": {str(symdir / "kernel.bin"): good_sha},
+        },
+        artifact_root=None,
+    )
+    assert not rep_symdir.passed_anti_cheat and any("ARTIFACT_SYMLINK_REJECTED" in v for v in rep_symdir.violations)
+
+    # Reject truthy non-bool verification_passed, state desync, terminal re-entry, failed->in_progress->success, empty/escape/symlink
+    bad_cases = [
+        {"status": "success", "transitions": ["pending", "in_progress", "success"], "verification_passed": "true", "artifacts": {"kernel.bin": good_sha}},
+        {"status": "success", "transitions": ["pending", "in_progress"], "verification_passed": True, "artifacts": {"kernel.bin": good_sha}},
+        {"status": "success", "transitions": ["pending", "in_progress", "failed", "success"], "verification_passed": True, "artifacts": {"kernel.bin": good_sha}},
+        {"status": "success", "transitions": ["pending", "in_progress", "success", "in_progress", "success"], "verification_passed": True, "artifacts": {"kernel.bin": good_sha}},
+        {"status": "failed", "transitions": ["pending", "in_progress", "success", "failed"]},
+        {"status": "pending", "transitions": ["success", "failed", "pending"]},
+        {"status": "success", "transitions": ["pending", "in_progress", "failed", "in_progress", "success"], "verification_passed": True, "artifacts": {"kernel.bin": good_sha}},
+        {"status": "success", "transitions": ["pending", "in_progress", "aborted", "in_progress", "success"], "verification_passed": True, "artifacts": {"kernel.bin": good_sha}},
+        {"status": "success", "transitions": ["pending", "in_progress", "success"], "verification_passed": True, "artifacts": {"empty.bin": hashlib.sha256(b"").hexdigest()}},
+        {"status": "success", "transitions": ["pending", "in_progress", "success"], "verification_passed": True, "artifacts": {"../secret.bin": hashlib.sha256(b"host-secret").hexdigest()}},
+        {"status": "success", "transitions": ["pending", "in_progress", "success"], "verification_passed": True, "artifacts": {"link.bin": hashlib.sha256(b"host-secret").hexdigest()}},
+    ]
+    if hasattr(os, "mkfifo"):
+        bad_cases.append(
+            {"status": "success", "transitions": ["pending", "in_progress", "success"], "verification_passed": True, "artifacts": {"named.fifo": good_sha}}
+        )
+    for bad in bad_cases:
+        assert not verify_workflow_state_transition(bad, artifact_root=art_dir).passed_anti_cheat, bad
 
 
 def test_critic_fail_closed_llm_and_python_cpp_bypass_guards():

@@ -266,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_gnt = sub.add_parser(
         "gauntlet",
-        help="Run the live CPU 16-exploit Anti-Cheat Gauntlet (Naive Evaluator vs Fail-Closed Subprocess Referee)",
+        help="Run the live CPU 20-exploit Anti-Cheat Gauntlet (Naive Evaluator vs Fail-Closed Subprocess Referee)",
     )
     p_gnt.add_argument("--json", action="store_true", help="Emit machine-readable JSON report")
     p_gnt.set_defaults(func=cmd_gauntlet)

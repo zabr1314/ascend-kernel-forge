@@ -59,8 +59,10 @@ from .verifier import (
     parse_benchmark_log,
     verify_benchmark_log,
     verify_ml_training_result,
+    verify_multi_launch_trace,
     verify_single_op_log,
     verify_structured_harness_result,
+    verify_workflow_state_transition,
 )
 
 __all__ = [
@@ -126,8 +128,10 @@ __all__ = [
     "static_lint_kernel_source",
     "verify_benchmark_log",
     "verify_ml_training_result",
+    "verify_multi_launch_trace",
     "verify_referee_payload",
     "verify_single_op_log",
     "verify_structured_harness_result",
+    "verify_workflow_state_transition",
     "write_signed_referee_json",
 ]

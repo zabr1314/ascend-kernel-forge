@@ -111,6 +111,21 @@
       "id": "WIDE_K_HBM_BURST_AND_L1A_DOUBLE_BUFFER",
       "severity": "perf_critical",
       "rule": "For wide K >= 5120 (10-16 KB row stride in W), BK_L1=512 (1024B HBM bursts) cuts L2-cold GEMM latency by 7-9 us vs BK_L1=256 — ONLY when BOTH L1A_STAGES=2 and L1B_STAGES>=2 fit in 512 KB (e.g. M <= 32, BN=208 -> 480 KB). Never degrade L1A to single-buffered (L1A_STAGES=1) at M >= 64, which stalls MTE1 by 5-11 us."
+    },
+    {
+      "id": "BISHENGIR_AVOID_TRANS_SPLIT",
+      "severity": "perf_critical",
+      "rule": "In Triton-Ascend 3.6 / BiShengIR on dav-c220 (live-verified via sgl-project/sgl-kernel-npu#1304), tl.trans + tl.split on multi-component blocks is 10x-30x slower than direct 3-slice loads and triggers UB overflow; emit direct per-slice tl.load operations instead."
+    },
+    {
+      "id": "BISHENGIR_SCALAR_POS_1D_DMA",
+      "severity": "perf_critical",
+      "rule": "In BiShengIR on dav-c220 (sgl-project/sgl-kernel-npu#1304), indirect 2D lookup gathers degenerate into row-by-row scalar DMA; replace 2D indirect gathers with scalar position lookup plus contiguous 1D vector DMA loads."
+    },
+    {
+      "id": "BISHENGIR_PERSISTENT_SEQ_COS_SIN_UB",
+      "severity": "perf_critical",
+      "rule": "For contiguous prefill fused Norm+RoPE kernels on dav-c220 (sgl-project/sgl-kernel-npu#1304, 3.76x pure-device / 35.16x vs native on 910B4), use persistent ceil(T / num_vectorcore) work tiling and sequential cos-then-sin rotation to halve peak UB occupancy."
     }
   ]
 }

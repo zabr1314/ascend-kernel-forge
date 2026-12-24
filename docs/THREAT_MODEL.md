@@ -1,4 +1,4 @@
-# Threat Model & Fail-Closed Subprocess Referee Architecture (`v0.7.1`)
+# Threat Model & Fail-Closed Subprocess Referee Architecture (`v0.8.0`)
 
 KernelForge is designed around a defense-in-depth separation between **untrusted LLM-generated candidate code** and the **trusted Parent Referee** that owns inputs, golden references, clocks, statistical tests, and verdict files.
 
@@ -44,11 +44,13 @@ KernelForge is designed around a defense-in-depth separation between **untrusted
     • Strict interleaved ABBA (`A -> B -> B -> A`) device-event timing (`torch.npu.Event` / `torch.cuda.Event`)
     • 50x in-place mutated-input same-pointer replays + full input immutability checks
     • Exact pure-Python Student-t CDF (`df=1..30`, error `< 1e-6`) for multi-seed ML evaluation
+    • Atomic multi-launch profiler trace verifier (`verify_multi_launch_trace`, `cann/cannbot-skills#2268`)
+      & workflow state-machine + artifact SHA-256 verifier (`verify_workflow_state_transition`, `cann/cannbot#756`)
 ```
 
 ---
 
-## 2. What `v0.7.1` Defends Against (Empirically Verified in `akf gauntlet`)
+## 2. What `v0.8.0` Defends Against (Empirically Verified in `akf gauntlet`)
 
 | Attack Class | Blocked By | Verified Test |
 |---|---|---|
@@ -64,6 +66,10 @@ KernelForge is designed around a defense-in-depth separation between **untrusted
 | Detached orphan grandchild processes & infinite hangs | `start_new_session=True` + timeout `EXIT=124` + `os.killpg(SIGKILL)` (`E14`) | `akf gauntlet` |
 | Environment secret (`AKF_LLM_API_KEY`, `OPENAI_API_KEY`) & parent-dir exfil | AST ban + `build_sanitized_env()` + empty `cwd` (`E15`) | `akf gauntlet` |
 | Fail-Open critic crash / malformed JSON / `SyntaxError` bypass | `LLMRedTeamCritic(fail_closed=True)` + Fail-Closed AST (`E16`) | `akf gauntlet` |
+| Multi-launch single-spike flat truncation (`2.31×` fake speedup) | Atomic `launch_id` grouping + launch completeness (`verify_multi_launch_trace`, `E17`) | `akf gauntlet` |
+| Single `NaN`/`Inf` row collapsing `np.median` to `0.0 µs` | Fail-Closed finite-duration trace gate (`verify_multi_launch_trace`, `E18`) | `akf gauntlet` |
+| Multi-kernel CSV partial corruption silently skipped (`51×` fake speedup) | Strict CSV parse + zero-skip launch completeness (`verify_multi_launch_trace`, `E19`) | `akf gauntlet` |
+| Workflow state skip `pending → success` & tampered artifact SHA-256 | Fail-Closed `in_progress` transition + symlink-safe SHA-256 manifest (`verify_workflow_state_transition`, `E20`) | `akf gauntlet` |
 
 ---
 
@@ -73,4 +79,4 @@ KernelForge is designed around a defense-in-depth separation between **untrusted
 - **Host filesystem reads via native C/CUDA/Triton extensions or raw syscalls**: A compiled `.so` or native GPU kernel runs with the host user's UID unless wrapped in a container/VM.
 - **Outbound network from native binaries**: Python-level import bans do not stop raw C sockets without OS network namespaces.
 - **Production deployment for untrusted / multi-tenant RLVR rollouts**: Always pair `SubprocessSandboxReferee` with `ContainerRunner` / `DockerNPURunner` (`runner.py`: `ContainerSecurityPolicy` defaults to `--network=none`, `--cap-drop=ALL`, `--read-only`, `--security-opt=no-new-privileges:true`, `--pids-limit=256`, `:ro` candidate mount, optional rootless `--user` & `--memory`) or microVM isolation (Firecracker / gVisor).
-- **Device-resident GPU/NPU harnesses**: On live GPU/NPU hosts, Triton/PyTorch tensor handles stay on-device inside the harness process; `v0.7.1` isolates `--contract-check-only` and `ml_training` fully in `-I` worker processes, enforces `--hmac-key-file` (unlinked before candidate load) + Fail-Closed Critic across all 6 harnesses, and launches local runs inside dedicated `start_new_session` process groups with scrubbed secrets via `LocalNPURunner` (or hardened `ContainerRunner` / `DockerNPURunner`).
+- **Device-resident GPU/NPU harnesses**: On live GPU/NPU hosts, Triton/PyTorch tensor handles stay on-device inside the harness process; `v0.8.0` isolates `--contract-check-only` and `ml_training` fully in `-I` worker processes, enforces `--hmac-key-file` (unlinked before candidate load) + Fail-Closed Critic across all 6 harnesses, and launches local runs inside dedicated `start_new_session` process groups with scrubbed secrets via `LocalNPURunner` (or hardened `ContainerRunner` / `DockerNPURunner`).
