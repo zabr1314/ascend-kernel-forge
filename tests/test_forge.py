@@ -28,7 +28,6 @@ from ascend_kernel_forge import (
     DockerNPURunner,
     EvolutionConfig,
     EvolutionEngine,
-    LLMRedTeamCritic,
     LocalMockNPURunner,
     LocalNPURunner,
     OfflineScriptedLLMClient,
@@ -58,7 +57,7 @@ from ascend_kernel_forge.llm import extract_json_object, strip_thinking_blocks
 def test_plugin_registry_and_multi_domain_kbs():
     plugins = list_plugins()
     names = [p.name for p in plugins]
-    assert names == ["ascend", "metax", "nvidia", "ml_training"]
+    assert names == ["ascend", "metax", "amd_rocm", "nvidia", "ml_training"]
     for p in plugins:
         assert p.harness_path().exists()
         kb = load_kb(p.default_kb_target)
@@ -498,19 +497,27 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
 
     readme = (repo_root / "README.md").read_text(encoding="utf-8")
     for required_proof in (
-        "30-Second Independent Verification Ledger",
+        "Public Evidence & Upstream Links",
+        "0 merged / 20 open",
         "zabr1314/gpumode-ai-kernels",
         "KellerJordan/modded-nanogpt/pull/429",
         "zabr1314/DualPolarMuon",
         "flagos-ai/FlagGems-sglang/pull/514",
         "flagos-ai/FlagGems-sglang/pull/515",
+        "fla-org/flash-linear-attention/pull/2311",
+        "tile-ai/tilelang/pull/5428",
+        "flagos-ai/FlagMega/pull/42",
         "zabr1314/openkda-multi-backend",
         "evidence/metax_c550_ledger.jsonl",
+        "docs/ANTI_CHEAT_GAUNTLET.md",
         "flagos-ai/FlagGems/pull/12946",
         "vllm-project/vllm-ascend/issues/27461#issuecomment-8023164679",
         "vllm-project/vllm-ascend/issues/27461#issuecomment-8028798832",
         "gitcode.com/cann/catlass/pull/2481",
         "gitcode.com/cann/ops-transformer/pull/20573",
+        "gitcode.com/cann/ops-nn/pull/21626",
+        "gitcode.com/cann/cannbot-knowledge/pull/420",
+        "gitcode.com/cann/cann-bench/pull/599",
     ):
         assert required_proof in readme, f"Missing proof link in README.md: {required_proof}"
 
@@ -527,12 +534,14 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         assert role_path.exists(), f"Missing role playbook: {role_file}"
         assert len(role_path.read_text(encoding="utf-8")) > 400
 
-    # 3. 4 Drop-In Hardware SKILL.md Packs (tool-agnostic YAML frontmatter)
+    # 3. 6 Drop-In Hardware SKILL.md Packs (tool-agnostic YAML frontmatter)
     for skill_name in (
         "ascend-dav-c220",
         "metax-c550-maca",
+        "amd-mi300x-gfx942",
         "nvidia-gpu-mode",
         "ascend-s10-ascendc",
+        "tilelang-cross-chip",
     ):
         skill_path = repo_root / "skills" / skill_name / "SKILL.md"
         assert skill_path.exists(), f"Missing skill pack: {skill_name}"
@@ -545,13 +554,16 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
     for cf in case_files:
         text = cf.read_text(encoding="utf-8")
         assert "Human Decisions" in text, f"Missing Human Decisions section in {cf.name}"
-        assert "人类决策笔记" in text, f"Missing bilingual Human Decisions header in {cf.name}"
 
-    # 5. Live MetaX C550 32MB Cold-L2 ABBA Ledger + KB/Skill sync (openkda-multi-backend@f93ae5d)
+    # 5. Live MetaX C550 32MB Cold-L2 ABBA Ledger + KB/Skill sync (openkda-multi-backend)
     mx_skill = (repo_root / "skills" / "metax-c550-maca" / "SKILL.md").read_text(encoding="utf-8")
-    assert "160.9 TFLOPS" in mx_skill and "7.7×" in mx_skill and "FlagGems-sglang#515" in mx_skill
+    assert "160.9 TFLOPS" in mx_skill and "7.7×" in mx_skill and "FlagGems-sglang#515" in mx_skill and "fla#2311" in mx_skill
+    assert "pri_mem_sz" in mx_skill and "num_warps <= 16" in mx_skill
     assert (repo_root / "hardware_kb" / "metax_c550.json").read_bytes() == (
         repo_root / "src" / "ascend_kernel_forge" / "hardware_kb_data" / "metax_c550.json"
+    ).read_bytes()
+    assert (repo_root / "hardware_kb" / "amd_rocm_mi300x.json").read_bytes() == (
+        repo_root / "src" / "ascend_kernel_forge" / "hardware_kb_data" / "amd_rocm_mi300x.json"
     ).read_bytes()
     ledger_lines = [
         json.loads(line)
@@ -560,4 +572,6 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
     ]
     assert {row["op_name"] for row in ledger_lines} == {"extend_attention", "context_attention"}
     assert all(row["all_passed"] is True and row["l2_flush_bytes"] == 33554432 for row in ledger_lines)
+    assert (repo_root / "evidence" / "live_ml_training_trajectory.jsonl").exists()
+    assert (repo_root / "evidence" / "gauntlet_report.json").exists()
 

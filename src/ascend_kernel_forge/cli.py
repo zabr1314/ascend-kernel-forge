@@ -21,6 +21,7 @@ from .evolver import (
     build_offline_demo_responses,
     generate_valid_tile_candidates,
 )
+from .gauntlet import run_anti_cheat_gauntlet
 from .kb import check_gemm_tile, load_kb
 from .plugins import PLUGIN_REGISTRY, get_plugin, list_plugins
 from .verifier import verify_benchmark_log, verify_single_op_log
@@ -112,6 +113,21 @@ def cmd_verify(args: argparse.Namespace) -> int:
     }
     print(json.dumps(out, indent=2))
     return 0 if rep.passed_anti_cheat else 1
+
+
+def cmd_gauntlet(args: argparse.Namespace) -> int:
+    rep = run_anti_cheat_gauntlet()
+    if args.json:
+        print(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        print(
+            f"KernelForge Anti-Cheat 12-Exploit Gauntlet (Live CPU Execution)\n"
+            f"  Naive Evaluator Fooled : {rep.naive_fooled_count}/{rep.total_exploits}\n"
+            f"  KernelForge Blocked    : {rep.judge_blocked_count}/{rep.total_exploits}\n"
+            f"  Honest Control Kernel  : {'PASS (0 false positives)' if rep.honest_control_passed else 'FAIL'}\n"
+        )
+        print(rep.format_markdown_table())
+    return 0 if rep.all_passed else 1
 
 
 def cmd_evolve(args: argparse.Namespace) -> int:
@@ -211,11 +227,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="akf", description="KernelForge / AscendKernelForge CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_plg = sub.add_parser("plugins", help="List registered multi-backend plugins (ascend, metax, nvidia, ml_training)")
+    p_plg = sub.add_parser("plugins", help="List registered multi-backend plugins (ascend, metax, amd_rocm, nvidia, ml_training)")
     p_plg.set_defaults(func=cmd_plugins)
 
     p_kb = sub.add_parser("kb", help="Print Silicon / Scientific Rigor Knowledge Base constraints")
-    p_kb.add_argument("--target", default="dav-c220", help="dav-c220, arch35, metax, nvidia, or ml-training")
+    p_kb.add_argument("--target", default="dav-c220", help="dav-c220, arch35, metax, amd_rocm, nvidia, or ml-training")
     p_kb.set_defaults(func=cmd_kb)
 
     p_sram = sub.add_parser("check-sram", help="Statically validate an Ascend Cube GEMM tile configuration")
@@ -248,6 +264,13 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--profile", choices=["gemm_pdl", "single_op"], default="gemm_pdl")
     p_ver.set_defaults(func=cmd_verify)
 
+    p_gnt = sub.add_parser(
+        "gauntlet",
+        help="Run the live CPU 12-exploit Anti-Cheat Gauntlet (Naive Evaluator vs KernelForge Thin Judge)",
+    )
+    p_gnt.add_argument("--json", action="store_true", help="Emit machine-readable JSON report")
+    p_gnt.set_defaults(func=cmd_gauntlet)
+
     p_evo = sub.add_parser(
         "evolve",
         help="Run air-gapped multi-backend Verifiable AI-for-Systems closed-loop evolution",
@@ -256,7 +279,16 @@ def main(argv: list[str] | None = None) -> int:
     p_evo.add_argument("--operator", choices=sorted(BUILTIN_OPERATOR_SPECS), default=None)
     p_evo.add_argument(
         "--backend",
-        choices=["triton-ascend", "ascend-c", "metax-triton", "metax-maca", "nvidia-triton", "nvidia-cuda", "pytorch-train"],
+        choices=[
+            "triton-ascend",
+            "ascend-c",
+            "metax-triton",
+            "metax-maca",
+            "rocm-triton",
+            "nvidia-triton",
+            "nvidia-cuda",
+            "pytorch-train",
+        ],
         default=None,
     )
     p_evo.add_argument("--target", default=None)

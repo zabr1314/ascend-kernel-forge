@@ -4,15 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ascend-kernel-forge"
-version = "0.5.1"
+version = "0.6.0"
 description = "KernelForge: Bitter-Lesson multi-agent protocol, drop-in hardware SKILL.md packs, live evolution case studies, and air-gapped anti-cheat verifier across NVIDIA, Huawei Ascend, MetaX, and LLM pretraining."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 authors = [{ name = "Yulin Hong", email = "2126419009@qq.com" }]
+dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "numpy>=1.24"]
+dev = ["pytest>=8.0", "ruff>=0.8,<1.0"]
 
 [project.scripts]
 akf = "ascend_kernel_forge.cli:main"
@@ -25,3 +26,11 @@ ascend_kernel_forge = ["hardware_kb_data/*.json", "harnesses/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501", "B905"]

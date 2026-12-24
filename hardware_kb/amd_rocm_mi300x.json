@@ -1,0 +1,49 @@
+{
+  "arch_id": "amd-cdna3-gfx942",
+  "verification_status": "EXPERIMENTAL_PUBLIC_SPEC_PENDING_LIVE_ROCM",
+  "soc_examples": ["AMD_MI300X_gfx942", "AMD_MI308X", "AMD_MI325X"],
+  "verified_on": {
+    "soc": "NOT YET LIVE-SILICON VERIFIED (public AMD CDNA 3 ISA & ROCm docs; CPU contract-verified)",
+    "source": "Public AMD Instinct MI300X CDNA 3 architecture specs + shared Wave64 invariants aligned with openkda-multi-backend; pending live ROCm MI300X hardware validation.",
+    "live_silicon_verified": false,
+    "date": "2026-12-24"
+  },
+  "topology": {
+    "cu_count": 304,
+    "hbm3_gb": 192,
+    "infinity_cache_mb": 256,
+    "cold_cache_flush_bytes": 402653184,
+    "wavefront_size": 64,
+    "max_threads_per_block": 1024,
+    "max_num_warps": 16,
+    "supports_triton_rocm": true,
+    "supports_tilelang": true
+  },
+  "sram_bytes": {
+    "lds_per_cu": 65536,
+    "safe_lds_target": 61440
+  },
+  "measured_microprobes_us": {},
+  "hard_invariants": [
+    {
+      "id": "ROCM_WAVE64_MAX_WARPS_16",
+      "severity": "fatal",
+      "rule": "CDNA 3 (`gfx942`) uses Wave64 (warpSize=64) with 1,024 max threads/workgroup -> cap `num_warps <= 16` (num_warps=32 fails launch)."
+    },
+    {
+      "id": "ROCM_LDS_64KB_CAP",
+      "severity": "fatal",
+      "rule": "Local Data Share (LDS) is strictly 65,536 bytes (64 KB) per Compute Unit on `gfx942`; keep staged shared-memory tiles <= 64 KB (or <= 32 KB for 2+ workgroups/CU occupancy)."
+    },
+    {
+      "id": "ROCM_INFINITY_CACHE_FLUSH_384MB",
+      "severity": "correctness",
+      "rule": "MI300X has 256 MB Infinity Cache (L3). Cold-cache timing MUST flush >= 384 MB before each interleaved ABBA sample and use HIP/ROCm `torch.cuda.Event(enable_timing=True)`."
+    },
+    {
+      "id": "ROCM_MFMA_ALIGNMENT",
+      "severity": "perf_critical",
+      "rule": "Align GEMM/Attention tiles to MFMA 16x16 / 32x32 shapes and avoid LDS bank conflicts (32 banks x 4B = 128B stride) via XOR swizzling or padding."
+    }
+  ]
+}

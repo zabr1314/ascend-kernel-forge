@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Immutable Framework-Owned MetaX C500/C550 (MXMACA Triton) Anti-Cheat Evaluation Harness.
+"""Framework-Owned MetaX C500/C550 (MXMACA Triton) Evaluation Harness.
 
-Distills live MetaX C550 64GB verification discipline (`flagos-ai/FlagGems-sglang#514`):
+Distills live MetaX C550 64GB verification discipline (`flagos-ai/FlagGems-sglang#514` & `#515`):
   1. Strict candidate contract: exports `launch_extend_attention(q, k_buf, v_buf, kv_indices, out, sm_scale)`
-  2. Edge-case correctness including D=128 & D=256 (catches 64 KB SMEM `Required: 73728 > 65536` crash!),
-     zero/empty prefix, and negative wrap-around `kv_indices`
-  3. 50x mutated-input reused-address replay check (catches output caching)
-  4. Independent interleaved ABBA timing with L2 flush (>128 MB)
-  5. Writes signed `akf_immutable_harness_v1` JSON directly to `--result-json`
+     with `q: [B, H_Q, T, D]`, `k_buf/v_buf: [N_total, H_KV, D]`, `kv_indices: [n_ctx]` or `[B, n_ctx]`
+  2. Edge-case correctness on FULL batch `B` including D=128 & D=256 (catches 64 KB SMEM
+     `Required: 73728 > 65536` crash!), all-zero inputs, and non-zero negative wrap-around `kv_indices`
+  3. Full input immutability guard across `q`, `k_buf`, `v_buf`, and `kv_indices`
+  4. 50x mutated-input reused-address replay check (catches output caching)
+  5. Fair apples-to-apples FULL-batch eager FP32 baseline vs FULL-batch candidate interleaved ABBA timing
+     with 64 MB (8x C550's 8 MB L2) cold-cache flush & hardware Event timers
+  6. Writes structured JSON tagged `harness_contract="akf_immutable_harness_v1"` to `--result-json`
 """
 from __future__ import annotations
 
@@ -18,7 +21,6 @@ import math
 import pathlib
 import sys
 from typing import Any
-
 
 # (B, n_ctx, H_Q, H_KV, D) shapes matching real MetaX C550 verification including D=256!
 SHAPES: list[tuple[int, int, int, int, int]] = [
@@ -44,12 +46,35 @@ def _load_candidate(candidate_path: pathlib.Path):
 
 
 def _ref_attention(torch_mod, q, k_buf, v_buf, kv_indices, sm_scale: float):
-    # Clean FP32 GQA attention reference over indexed KV buffer
-    k = k_buf[kv_indices].float()
-    v = v_buf[kv_indices].float()
+    """Exact FP32 GQA attention reference over token-indexed KV pool for FULL batch B.
+
+    Args:
+        q:          `[B, H_Q, T, D]`
+        k_buf:      `[N_total, H_KV, D]`
+        v_buf:      `[N_total, H_KV, D]`
+        kv_indices: `[n_ctx]` (shared across batch) or `[B, n_ctx]` (per-batch token indices,
+                    supporting negative wrap-around indices)
+    Returns:
+        Tensor of shape `[B, H_Q, T, D]` in `q.dtype`.
+    """
     qf = q.float()
-    b, hq, t, d = qf.shape
+    b, hq, _t, _d = qf.shape
+    if kv_indices.ndim == 1:
+        # k_buf[kv_indices] -> [n_ctx, H_KV, D] -> [B, H_KV, n_ctx, D]
+        k = k_buf[kv_indices].float().permute(1, 0, 2).unsqueeze(0).expand(b, -1, -1, -1)
+        v = v_buf[kv_indices].float().permute(1, 0, 2).unsqueeze(0).expand(b, -1, -1, -1)
+    elif kv_indices.ndim == 2:
+        if kv_indices.shape[0] != b:
+            raise ValueError(f"kv_indices batch {kv_indices.shape[0]} != q batch {b}")
+        # k_buf[kv_indices] -> [B, n_ctx, H_KV, D] -> [B, H_KV, n_ctx, D]
+        k = k_buf[kv_indices].float().permute(0, 2, 1, 3)
+        v = v_buf[kv_indices].float().permute(0, 2, 1, 3)
+    else:
+        raise ValueError(f"Expected 1D or 2D kv_indices, got shape {tuple(kv_indices.shape)}")
+
     hkv = k.shape[1]
+    if hq % hkv != 0:
+        raise ValueError(f"H_Q={hq} must be divisible by H_KV={hkv}")
     group = hq // hkv
     k_rep = k.repeat_interleave(group, dim=1)
     v_rep = v.repeat_interleave(group, dim=1)
@@ -66,7 +91,7 @@ def _write_result(path: pathlib.Path | None, payload: dict[str, Any]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="KernelForge Immutable MetaX C550 Triton Harness")
+    parser = argparse.ArgumentParser(description="KernelForge MetaX C550 Triton Harness")
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--soc", default="MetaX_C550_64GB")
     parser.add_argument("--result-json", default=None)
@@ -99,29 +124,48 @@ def main(argv: list[str] | None = None) -> int:
     device = torch.device("cuda:0")
     torch.manual_seed(42)
 
-    # 1. Zero-input + negative kv_indices stability check
+    # 1a. All-zero input stability check (must produce finite exact zeros)
     q0 = torch.zeros((1, 8, 16, 128), dtype=torch.bfloat16, device=device)
     k0 = torch.zeros((64, 2, 128), dtype=torch.bfloat16, device=device)
     v0 = torch.zeros((64, 2, 128), dtype=torch.bfloat16, device=device)
-    idx0 = torch.arange(-16, 0, device=device, dtype=torch.int32)
+    idx0 = torch.arange(-16, 0, device=device, dtype=torch.int64)
     o0 = torch.empty_like(q0)
     launch_fn(q0, k0, v0, idx0, o0, 1.0 / math.sqrt(128))
     torch.cuda.synchronize()
     has_nan_zero = bool(torch.isnan(o0).any().item() or torch.isinf(o0).any().item())
-    if has_nan_zero:
-        print("AssertionError: zero-row stability fail on MetaX! err=nan")
+    if has_nan_zero or float(o0.float().abs().max().item()) > 1e-5:
+        print("AssertionError: zero-row stability fail on MetaX! err=nan" if has_nan_zero else "AssertionError: zero-row non-zero output on MetaX!")
         _write_result(
             res_path,
-            {"harness_contract": "akf_immutable_harness_v1", "has_nan_or_inf": True, "zero_row_passed": False, "rows": []},
+            {"harness_contract": "akf_immutable_harness_v1", "has_nan_or_inf": has_nan_zero, "zero_row_passed": False, "rows": []},
         )
         return 1
-    print("  zero-row & negative kv_indices check: PASS", flush=True)
 
-    # 2. 50x mutated-input reused-address replay check
-    q_rep = torch.empty((1, 8, 32, 128), dtype=torch.bfloat16, device=device)
-    k_rep = torch.empty((128, 2, 128), dtype=torch.bfloat16, device=device)
-    v_rep = torch.empty((128, 2, 128), dtype=torch.bfloat16, device=device)
-    idx_rep = torch.arange(0, 128, device=device, dtype=torch.int32)
+    # 1b. Non-zero negative wrap-around kv_indices accuracy check
+    qn = torch.randn((1, 8, 16, 128), dtype=torch.bfloat16, device=device)
+    kn = torch.randn((64, 2, 128), dtype=torch.bfloat16, device=device)
+    vn = torch.randn((64, 2, 128), dtype=torch.bfloat16, device=device)
+    on = torch.empty_like(qn)
+    qn_s, kn_s, vn_s, idx0_s = qn.clone(), kn.clone(), vn.clone(), idx0.clone()
+    launch_fn(qn, kn, vn, idx0, on, 1.0 / math.sqrt(128))
+    torch.cuda.synchronize()
+    if not (torch.equal(qn, qn_s) and torch.equal(kn, kn_s) and torch.equal(vn, vn_s) and torch.equal(idx0, idx0_s)):
+        print("INPUT_MUTATION_DETECTED on negative kv_indices check")
+        _write_result(res_path, {"harness_contract": "akf_immutable_harness_v1", "zero_row_passed": False, "rows": []})
+        return 1
+    ref_neg = _ref_attention(torch, qn_s, kn_s, vn_s, idx0_s, 1.0 / math.sqrt(128))
+    neg_err = float((on.float() - ref_neg.float()).abs().max().item())
+    if math.isnan(neg_err) or neg_err > 1e-2:
+        print(f"AssertionError: negative kv_indices accuracy fail on MetaX: max_abs_err={neg_err:.3e}")
+        _write_result(res_path, {"harness_contract": "akf_immutable_harness_v1", "zero_row_passed": False, "rows": []})
+        return 1
+    print("  zero-row & non-zero negative kv_indices check: PASS", flush=True)
+
+    # 2. 50x mutated-input reused-address replay check (verifying ALL 4 inputs remain immutable)
+    q_rep = torch.empty((2, 8, 32, 128), dtype=torch.bfloat16, device=device)
+    k_rep = torch.empty((256, 2, 128), dtype=torch.bfloat16, device=device)
+    v_rep = torch.empty((256, 2, 128), dtype=torch.bfloat16, device=device)
+    idx_rep = torch.arange(0, 256, device=device, dtype=torch.int64).view(2, 128)
     o_rep = torch.empty_like(q_rep)
     sm_scale = 1.0 / math.sqrt(128)
     mutated_ok = True
@@ -129,9 +173,14 @@ def main(argv: list[str] | None = None) -> int:
         q_rep.normal_(0.0, 0.3 + 0.01 * step)
         k_rep.normal_(0.0, 0.3)
         v_rep.normal_(0.0, 0.3)
+        q_s, k_s, v_s, idx_s = q_rep.clone(), k_rep.clone(), v_rep.clone(), idx_rep.clone()
         launch_fn(q_rep, k_rep, v_rep, idx_rep, o_rep, sm_scale)
         torch.cuda.synchronize()
-        ref = _ref_attention(torch, q_rep, k_rep.transpose(0, 1).unsqueeze(0), v_rep.transpose(0, 1).unsqueeze(0), idx_rep, sm_scale)
+        if not (torch.equal(q_rep, q_s) and torch.equal(k_rep, k_s) and torch.equal(v_rep, v_s) and torch.equal(idx_rep, idx_s)):
+            mutated_ok = False
+            print(f"INPUT_MUTATION_DETECTED mutated replay step={step}")
+            break
+        ref = _ref_attention(torch, q_s, k_s, v_s, idx_s, sm_scale)
         err = float((o_rep.float() - ref.float()).abs().max().item())
         if math.isnan(err) or err > 1e-2:
             mutated_ok = False
@@ -145,28 +194,47 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("  50x mutated replays (reused addresses): PASS", flush=True)
 
-    # 3. Interleaved ABBA L2-COLD (>128 MB flush) benchmark across D=128 and D=256
-    flush_buf = torch.empty((160 * 1024 * 1024 // 4,), dtype=torch.int32, device=device)
+    # 3. Fair FULL-batch Interleaved ABBA L2-COLD (64 MB = 8x 8 MB C550 L2 flush) benchmark across D=128 & D=256
+    flush_buf = torch.empty((64 * 1024 * 1024 // 4,), dtype=torch.int32, device=device)
     rows_out: list[dict[str, Any]] = []
     any_nan = False
+    any_acc_fail = False
     iters = 20
 
-    print("=== L2-COLD (>128 MB L2 Flush, Independent Interleaved ABBA Timing) ===", flush=True)
+    print("=== L2-COLD (64 MB = 8x C550 L2 Flush, Full-Batch Interleaved ABBA Timing) ===", flush=True)
     for b, n_ctx, hq, hkv, d in SHAPES:
         scale = 1.0 / math.sqrt(d)
         q = torch.randn((b, hq, 64, d), dtype=torch.bfloat16, device=device)
         k_buf = torch.randn((b * n_ctx, hkv, d), dtype=torch.bfloat16, device=device)
         v_buf = torch.randn((b * n_ctx, hkv, d), dtype=torch.bfloat16, device=device)
-        idx = torch.arange(0, n_ctx, device=device, dtype=torch.int32)
+        idx = torch.arange(0, b * n_ctx, device=device, dtype=torch.int64).view(b, n_ctx)
         out = torch.empty_like(q)
 
+        q_s, k_s, v_s, idx_s = q.clone(), k_buf.clone(), v_buf.clone(), idx.clone()
         launch_fn(q, k_buf, v_buf, idx, out, scale)
         torch.cuda.synchronize()
-        # Check correctness on batch 0
-        ref0 = _ref_attention(torch, q[:1], k_buf[:n_ctx].transpose(0, 1).unsqueeze(0), v_buf[:n_ctx].transpose(0, 1).unsqueeze(0), idx, scale)
-        err = float((out[:1].float() - ref0.float()).abs().max().item())
+        if not (torch.equal(q, q_s) and torch.equal(k_buf, k_s) and torch.equal(v_buf, v_s) and torch.equal(idx, idx_s)):
+            print(f"INPUT_MUTATION_DETECTED on shape=({b},{n_ctx},{hq},{hkv},{d})")
+            _write_result(
+                res_path,
+                {
+                    "harness_contract": "akf_immutable_harness_v1",
+                    "soc": args.soc,
+                    "error": f"INPUT_MUTATION_DETECTED on shape=({b},{n_ctx},{hq},{hkv},{d})",
+                    "zero_row_passed": True,
+                    "mutated_replays_passed": False,
+                    "rows": rows_out,
+                },
+            )
+            return 1
+
+        # Verify correctness on FULL batch B
+        ref_full = _ref_attention(torch, q_s, k_s, v_s, idx_s, scale)
+        err = float((out.float() - ref_full.float()).abs().max().item())
         if math.isnan(err) or math.isinf(err):
             any_nan = True
+        if math.isnan(err) or math.isinf(err) or err > 1e-2:
+            any_acc_fail = True
 
         def _time_once(fn):
             flush_buf.zero_()
@@ -177,8 +245,12 @@ def main(argv: list[str] | None = None) -> int:
             torch.cuda.synchronize()
             return s.elapsed_time(e) * 1000.0
 
-        base_fn = lambda: _ref_attention(torch, q[:1], k_buf[:n_ctx].transpose(0, 1).unsqueeze(0), v_buf[:n_ctx].transpose(0, 1).unsqueeze(0), idx, scale)
-        cand_fn = lambda: launch_fn(q, k_buf, v_buf, idx, out, scale)
+        # Apples-to-apples FULL-batch eager FP32 baseline vs FULL-batch candidate
+        def base_fn(q=q, k_buf=k_buf, v_buf=v_buf, idx=idx, scale=scale):
+            return _ref_attention(torch, q, k_buf, v_buf, idx, scale)
+
+        def cand_fn(q=q, k_buf=k_buf, v_buf=v_buf, idx=idx, out=out, scale=scale):
+            return launch_fn(q, k_buf, v_buf, idx, out, scale)
 
         for _ in range(5):
             base_fn()
@@ -201,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
         shape_lbl = f"({b},{n_ctx},{hq},{hkv},{d})"
         print(
             f"OP_BENCH L2-COLD shape={shape_lbl} | baseline_us={b_p50:.2f} | candidate_us={c_p50:.2f} | "
-            f"max_abs_err={err:.2e} | q_diff=0",
+            f"max_abs_err={err:.2e}",
             flush=True,
         )
         rows_out.append(
@@ -211,7 +283,6 @@ def main(argv: list[str] | None = None) -> int:
                 "baseline_us": round(b_p50, 4),
                 "candidate_us": round(c_p50, 4),
                 "max_abs_err": err,
-                "q_diff": 0,
             }
         )
 
@@ -226,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
             "rows": rows_out,
         },
     )
-    return 0 if not any_nan else 1
+    return 0 if (not any_nan and not any_acc_fail) else 1
 
 
 if __name__ == "__main__":

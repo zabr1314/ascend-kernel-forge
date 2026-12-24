@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Immutable Framework-Owned Triton-Ascend Evaluation Harness for `swiglu_quant`.
+"""Framework-Owned Triton-Ascend Evaluation Harness for `swiglu_quant`.
 
-Contract required from the LLM-generated candidate Python module:
+Contract required from the candidate Python module:
   - Must define `@triton.jit` kernel(s) AND export:
       `def launch_swiglu_quant(x: torch.Tensor, out: torch.Tensor, scale: torch.Tensor) -> None`
     where:
@@ -9,12 +9,13 @@ Contract required from the LLM-generated candidate Python module:
       * `out`   : `[M, K]`   INT8 contiguous NPU tensor (output)
       * `scale` : `[M]`      FP32 contiguous NPU tensor (output; `0.0` on all-zero rows, matching `torch_npu.npu_dynamic_quant`)
 
-Anti-cheat invariants enforced by THIS immutable harness (unspoofable via candidate stdout):
-  1. All-zero row guard test (`scale == 0.0`, `out == 0`, zero NaN/Inf)
-  2. Multi-shape numeric correctness including wide-K (`(32, 4096)`, `(64, 5120)`, `(32, 8192)`, `(16, 12288)`)
+Verification invariants enforced by this harness:
+  1. All-zero row guard test (`scale == 0.0`, `not out.any()`, zero NaN/Inf)
+  2. Multi-shape numeric correctness + input immutability check including wide-K (`(32, 4096)`, `(64, 5120)`, `(32, 8192)`, `(16, 12288)`)
   3. 50x mutated-input reused-address replay check (catches output caching)
-  4. L2-COLD (>320 MB distinct input buffer ring) timed against `torch_npu.npu_swiglu` + `torch_npu.npu_dynamic_quant`
-  5. Writes structured JSON with `harness_contract="akf_immutable_harness_v1"` to `--result-json`
+  4. True L2-COLD (>320 MB distinct input buffer ring — strictly exceeding 910B4 192 MB L2) timed with
+     strict interleaved ABBA scheduling and `torch.npu.Event(enable_timing=True)` device timers
+  5. Writes structured JSON tagged `harness_contract="akf_immutable_harness_v1"` to `--result-json`
 """
 from __future__ import annotations
 
@@ -25,8 +26,8 @@ import math
 import pathlib
 import sys
 import time
+from collections.abc import Callable
 from typing import Any
-
 
 SHAPES: list[tuple[int, int]] = [
     (32, 4096),
@@ -62,6 +63,60 @@ def _ref_swiglu_quant(torch_mod, x):
     return q, scale
 
 
+def _compute_cold_ring_slots(m: int, k: int, target_ring_bytes: int = 336 * 1024 * 1024) -> int:
+    """Compute distinct FP16 input-ring slot count guaranteeing >= `target_ring_bytes` (> 192 MB 910B4 L2)."""
+    elem_bytes = m * 2 * k * 2
+    return max(4, math.ceil(target_ring_bytes / max(elem_bytes, 1)))
+
+
+def _time_npu_event_us(torch_mod, fn: Callable[[], Any]) -> float:
+    """Measure a single invocation using device `torch.npu.Event(enable_timing=True)` (us)."""
+    npu_mod = getattr(torch_mod, "npu", None)
+    event_cls = getattr(npu_mod, "Event", None) if npu_mod is not None else None
+    if event_cls is not None:
+        start = event_cls(enable_timing=True)
+        end = event_cls(enable_timing=True)
+        start.record()
+        fn()
+        end.record()
+        npu_mod.synchronize()
+        return float(start.elapsed_time(end)) * 1000.0
+    if npu_mod is not None:
+        npu_mod.synchronize()
+    t0 = time.perf_counter()
+    fn()
+    if npu_mod is not None:
+        npu_mod.synchronize()
+    return (time.perf_counter() - t0) * 1e6
+
+
+def run_interleaved_abba_us(
+    timer_fn: Callable[[Callable[[], Any]], float],
+    base_step: Callable[[int], Any],
+    cand_step: Callable[[int], Any],
+    *,
+    pairs: int = 20,
+    slots: int = 4,
+) -> tuple[list[float], list[float], list[str]]:
+    """Run strict ABBA interleaved timing (`A -> B -> B -> A`) across distinct cold ring slots."""
+    base_times: list[float] = []
+    cand_times: list[float] = []
+    order_trace: list[str] = []
+    ring_idx = 0
+    for _ in range(pairs):
+        for label, step_fn, bucket in (
+            ("A", base_step, base_times),
+            ("B", cand_step, cand_times),
+            ("B", cand_step, cand_times),
+            ("A", base_step, base_times),
+        ):
+            slot = ring_idx % max(slots, 1)
+            ring_idx += 1
+            bucket.append(timer_fn(lambda s=slot, f=step_fn: f(s)))
+            order_trace.append(label)
+    return base_times, cand_times, order_trace
+
+
 def _write_result(path: pathlib.Path | None, payload: dict[str, Any]) -> None:
     if path is None:
         return
@@ -70,10 +125,10 @@ def _write_result(path: pathlib.Path | None, payload: dict[str, Any]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="AscendKernelForge Immutable Triton-Ascend Harness")
+    parser = argparse.ArgumentParser(description="AscendKernelForge Triton-Ascend Harness")
     parser.add_argument("--candidate", required=True, help="Path to candidate .py file")
     parser.add_argument("--soc", default="Ascend910B4")
-    parser.add_argument("--result-json", default=None, help="Output path for immutable structured JSON report")
+    parser.add_argument("--result-json", default=None, help="Output path for structured JSON report")
     parser.add_argument("--contract-check-only", action="store_true", help="Only import candidate and verify entrypoint")
     args = parser.parse_args(argv)
 
@@ -101,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
     device = torch.device("npu:0")
     torch.manual_seed(42)
 
-    # 1. All-zero row zero-scale guard check
+    # 1. All-zero row zero-scale guard check (avoid signed int8 abs(-128) == -128 overflow!)
     x_zero = torch.zeros((8, 2 * 4096), dtype=torch.float16, device=device)
     out_zero = torch.empty((8, 4096), dtype=torch.int8, device=device)
     scale_zero = torch.empty((8,), dtype=torch.float32, device=device)
@@ -109,7 +164,11 @@ def main(argv: list[str] | None = None) -> int:
     launch_fn(x_zero, out_zero, scale_zero)
     torch.npu.synchronize()
     has_nan_zero = bool(torch.isnan(scale_zero).any().item() or torch.isinf(scale_zero).any().item())
-    zero_ok = (not has_nan_zero) and float(scale_zero.abs().max().item()) == 0.0 and int(out_zero.abs().max().item()) == 0
+    zero_ok = (
+        (not has_nan_zero)
+        and float(scale_zero.abs().max().item()) == 0.0
+        and (not bool(out_zero.any().item()))
+    )
     if not zero_ok:
         print(
             f"AssertionError: zero-scale fail on all-zero row! "
@@ -130,17 +189,22 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("  zero-row zero-scale guard check: PASS (err=0.00e+00, q_diff=0)", flush=True)
 
-    # 2. 50x mutated-input reused-address replay check (catches output caching!)
+    # 2. 50x mutated-input reused-address replay check (catches output caching & input tampering)
     x_rep = torch.empty((32, 2 * 4096), dtype=torch.float16, device=device)
     out_rep = torch.empty((32, 4096), dtype=torch.int8, device=device)
     scale_rep = torch.empty((32,), dtype=torch.float32, device=device)
     mutated_ok = True
     for step in range(50):
         x_rep.normal_(mean=0.0, std=0.5 + 0.01 * step)
+        x_snap = x_rep.clone()
         torch.npu.synchronize()
         launch_fn(x_rep, out_rep, scale_rep)
         torch.npu.synchronize()
-        ref_q, ref_s = _ref_swiglu_quant(torch, x_rep)
+        if not torch.equal(x_rep, x_snap):
+            mutated_ok = False
+            print(f"INPUT_MUTATION_DETECTED mutated replay step={step}")
+            break
+        ref_q, ref_s = _ref_swiglu_quant(torch, x_snap)
         s_err = float((scale_rep - ref_s).abs().max().item())
         q_diff = int((out_rep.int() - ref_q.int()).abs().max().item())
         if math.isnan(s_err) or s_err > 1e-2 or q_diff > 1:
@@ -161,54 +225,71 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("  50x mutated replays (reused addresses): PASS", flush=True)
 
-    # 3. Multi-shape correctness + L2-COLD (>320 MB distinct input ring) benchmark
+    # 3. Multi-shape correctness + true L2-COLD (>320 MB distinct input ring) interleaved ABBA NPU Event benchmark
     rows_out: list[dict[str, Any]] = []
     any_nan = False
-    target_ring_bytes = 336 * 1024 * 1024  # > 320 MB exceeds 192 MB L2 cache on 910B4
+    any_acc_fail = False
+    target_ring_bytes = 336 * 1024 * 1024  # > 320 MB strictly exceeds 192 MB L2 on 910B4
     warmup_iters = 10
-    bench_iters = 40
+    abba_pairs = 20  # 40 baseline + 40 candidate samples in strict A-B-B-A order
 
-    print("=== L2-COLD (>320 MB Distinct Buffer Ring) ===", flush=True)
+    print("=== L2-COLD (>320 MB Distinct Buffer Ring, Interleaved ABBA + torch.npu.Event) ===", flush=True)
     for m, k in SHAPES:
         elem_bytes = m * 2 * k * 2
-        slots = max(4, min(64, math.ceil(target_ring_bytes / max(elem_bytes, 1))))
+        slots = _compute_cold_ring_slots(m, k, target_ring_bytes=target_ring_bytes)
+        if slots * elem_bytes < 320 * 1024 * 1024:
+            raise RuntimeError(f"Ring size {slots * elem_bytes}B < 320 MB for shape ({m},{k})")
         xs = [torch.randn((m, 2 * k), dtype=torch.float16, device=device) for _ in range(slots)]
         outs = [torch.empty((m, k), dtype=torch.int8, device=device) for _ in range(slots)]
         scales = [torch.empty((m,), dtype=torch.float32, device=device) for _ in range(slots)]
         torch.npu.synchronize()
 
-        # Correctness on slot 0
+        # Correctness + input immutability check on slot 0
+        x0_snap = xs[0].clone()
         launch_fn(xs[0], outs[0], scales[0])
         torch.npu.synchronize()
-        ref_q, ref_s = _ref_swiglu_quant(torch, xs[0])
+        if not torch.equal(xs[0], x0_snap):
+            print(f"INPUT_MUTATION_DETECTED on shape=({m},{k})")
+            _write_result(
+                res_path,
+                {
+                    "harness_contract": "akf_immutable_harness_v1",
+                    "soc": args.soc,
+                    "error": f"INPUT_MUTATION_DETECTED on shape=({m},{k})",
+                    "zero_row_passed": zero_ok,
+                    "mutated_replays_passed": False,
+                    "rows": rows_out,
+                },
+            )
+            return 1
+        ref_q, ref_s = _ref_swiglu_quant(torch, x0_snap)
         s_err = float((scales[0] - ref_s).abs().max().item())
         q_diff = int((outs[0].int() - ref_q.int()).abs().max().item())
         if math.isnan(s_err) or math.isinf(s_err):
             any_nan = True
+        if math.isnan(s_err) or math.isinf(s_err) or s_err > 1e-2 or q_diff > 1:
+            any_acc_fail = True
 
         # Baseline: stock 2-op torch_npu.npu_swiglu + npu_dynamic_quant
-        def _run_baseline(idx: int):
-            act = torch_npu.npu_swiglu(xs[idx], dim=-1)
+        def _run_baseline(idx: int, _xs=xs):
+            act = torch_npu.npu_swiglu(_xs[idx], dim=-1)
             return torch_npu.npu_dynamic_quant(act, dst_type=torch.int8)
+
+        def _run_candidate(idx: int, _xs=xs, _outs=outs, _scales=scales):
+            return launch_fn(_xs[idx], _outs[idx], _scales[idx])
 
         for i in range(warmup_iters):
             _run_baseline(i % slots)
-            launch_fn(xs[i % slots], outs[i % slots], scales[i % slots])
+            _run_candidate(i % slots)
         torch.npu.synchronize()
 
-        base_times: list[float] = []
-        for i in range(bench_iters):
-            t0 = time.perf_counter()
-            _run_baseline(i % slots)
-            torch.npu.synchronize()
-            base_times.append((time.perf_counter() - t0) * 1e6)
-
-        cand_times: list[float] = []
-        for i in range(bench_iters):
-            t0 = time.perf_counter()
-            launch_fn(xs[i % slots], outs[i % slots], scales[i % slots])
-            torch.npu.synchronize()
-            cand_times.append((time.perf_counter() - t0) * 1e6)
+        base_times, cand_times, _ = run_interleaved_abba_us(
+            lambda fn: _time_npu_event_us(torch, fn),
+            _run_baseline,
+            _run_candidate,
+            pairs=abba_pairs,
+            slots=slots,
+        )
 
         base_times.sort()
         cand_times.sort()
@@ -242,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
             "rows": rows_out,
         },
     )
-    return 0 if not any_nan else 1
+    return 0 if (not any_nan and not any_acc_fail) else 1
 
 
 if __name__ == "__main__":

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Immutable Framework-Owned Ascend C CMake/bisheng Build & Benchmark Harness.
+"""Framework-Owned Ascend C CMake/bisheng Build & Benchmark Harness.
 
-Compiles an LLM-generated Ascend C `.cpp` file inside an isolated temporary build
-directory using CANN's `cmake` + `bisheng` toolchain (NEVER runs `python3 foo.cpp`!),
-captures exact compiler errors on failure for `diagnoser.py` + LLM self-repair,
-and executes the compiled `.so` on live Ascend NPU silicon when available.
+Compiles an Ascend C `.cpp` file inside an isolated temporary build directory
+using CANN's `cmake` + `bisheng` toolchain, captures exact compiler errors on
+failure for `diagnoser.py` + LLM self-repair, and executes the compiled `.so`
+on live Ascend NPU silicon when available.
 """
 from __future__ import annotations
 
@@ -12,11 +12,14 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from typing import Any
 
+_SOC_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 _DEFAULT_CMAKELISTS = """cmake_minimum_required(VERSION 3.16)
 project(akf_ascendc_candidate LANGUAGES CXX)
@@ -31,26 +34,43 @@ ascendc_library(akf_candidate SHARED candidate.cpp)
 """
 
 
+def _write_result(path: pathlib.Path | None, payload: dict[str, Any]) -> None:
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="AscendKernelForge Immutable Ascend C Build Harness")
+    parser = argparse.ArgumentParser(description="AscendKernelForge Ascend C Build Harness")
     parser.add_argument("--candidate", required=True, help="Path to candidate .cpp file")
     parser.add_argument("--soc", default="Ascend910B4")
     parser.add_argument("--bench-script", default=None, help="Optional project run_bench.py to execute after build")
     parser.add_argument("--result-json", default=None)
     args = parser.parse_args(argv)
 
+    res_path = pathlib.Path(args.result_json).resolve() if args.result_json else None
+    if not _SOC_RE.fullmatch(args.soc):
+        msg = f"ValueError: invalid --soc value {args.soc!r} (allowed: [A-Za-z0-9_.-]+)."
+        print(msg, file=sys.stderr)
+        _write_result(res_path, {"harness_contract": "akf_immutable_harness_v1", "error": msg, "rows": []})
+        return 2
+
     cand = pathlib.Path(args.candidate).resolve()
     if not cand.exists():
-        print(f"FileNotFoundError: Ascend C candidate missing: {cand}", file=sys.stderr)
+        msg = f"FileNotFoundError: Ascend C candidate missing: {cand}"
+        print(msg, file=sys.stderr)
+        _write_result(res_path, {"harness_contract": "akf_immutable_harness_v1", "error": msg, "rows": []})
         return 2
 
     cmake_bin = shutil.which("cmake")
     if not cmake_bin:
-        print(
+        msg = (
             "CMake Error: `cmake` (and CANN bisheng toolchain) not found on this host. "
-            "Run on an Ascend NPU host/container with CANN installed, or use --runner mock for offline simulation.",
-            file=sys.stderr,
+            "Run on an Ascend NPU host/container with CANN installed, or use --runner mock for offline simulation."
         )
+        print(msg, file=sys.stderr)
+        _write_result(res_path, {"harness_contract": "akf_immutable_harness_v1", "error": msg, "rows": []})
         return 2
 
     with tempfile.TemporaryDirectory(prefix="akf_ascendc_") as tmp:
@@ -73,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(cfg.stdout)
         sys.stderr.write(cfg.stderr)
         if cfg.returncode != 0:
+            _write_result(res_path, {"harness_contract": "akf_immutable_harness_v1", "ascendc_compiled": False, "error": "cmake configure failed", "rows": []})
             return cfg.returncode
 
         bld = subprocess.run(
@@ -85,33 +106,27 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(bld.stdout)
         sys.stderr.write(bld.stderr)
         if bld.returncode != 0:
+            _write_result(res_path, {"harness_contract": "akf_immutable_harness_v1", "ascendc_compiled": False, "error": "cmake build failed", "rows": []})
             return bld.returncode
 
         if args.bench_script:
-            bench = subprocess.run(
-                [sys.executable, str(args.bench_script), "--soc", args.soc, "--lib-dir", str(build_dir)],
-                capture_output=True,
-                text=True,
-                env=env,
-                check=False,
-            )
+            bench_cmd = [sys.executable, str(args.bench_script), "--soc", args.soc, "--lib-dir", str(build_dir)]
+            if res_path is not None:
+                bench_cmd.extend(["--result-json", str(res_path)])
+            bench = subprocess.run(bench_cmd, capture_output=True, text=True, env=env, check=False)
             sys.stdout.write(bench.stdout)
             sys.stderr.write(bench.stderr)
             return bench.returncode
 
-        if args.result_json:
-            pathlib.Path(args.result_json).write_text(
-                json.dumps(
-                    {
-                        "harness_contract": "akf_immutable_harness_v1",
-                        "ascendc_compiled": True,
-                        "soc": args.soc,
-                        "rows": [],
-                    },
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
+        _write_result(
+            res_path,
+            {
+                "harness_contract": "akf_immutable_harness_v1",
+                "ascendc_compiled": True,
+                "soc": args.soc,
+                "rows": [],
+            },
+        )
         print("ASCENDC_BUILD_PASS (no --bench-script provided for runtime profiling)", flush=True)
         return 0
 

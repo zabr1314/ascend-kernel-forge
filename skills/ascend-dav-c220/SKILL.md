@@ -10,7 +10,7 @@ description: Live-verified bare-metal silicon invariants, UB/L1/L0 dual-bank rul
 
 ## 1. Hard Physical Limits (Never Violate)
 - **L1 SRAM = `512 KB` (`0x80000`)**, **NOT 1 MB**: Always enforce `static_assert(L1A_bytes + L1B_bytes <= 512 * 1024)`. Never use `RESIDENT_L1A` at `K > 4096`.
-- **L0A / L0B Dual-Bank = `32 KB` each (`0x0` and `0x8000`)**: Overlapped `LoadData + Mmad` ping-pong slots MUST be spaced by `32768` bytes (`16384` halfs), and the inner sub-loop MUST be **statically unrolled by 2** with compile-time `EVENT_ID3 / EVENT_ID4`. Otherwise hardware throws **`error 507015` (L0A/L0B read/write conflict)**.
+- **L0A / L0B = `64 KB` each (`2 × 32 KB` ping-pong banks at `0x0` and `0x8000`)**: Overlapped `LoadData + Mmad` ping-pong slots MUST be spaced by `32768` bytes (`16384` halfs), and the inner sub-loop MUST be **statically unrolled by 2** with compile-time `EVENT_ID3 / EVENT_ID4`. Otherwise hardware throws **`error 507015` (L0A/L0B read/write conflict)**.
 - **Unified Buffer (UB) = `192 KB` (safe usable `<= 184 KB`)**: For wide `K >= 8192` (e.g. `12288`) in Triton-Ascend or Ascend C, tile along `K` (`BLOCK_K / CHUNK = 1024..2048`), avoid unnecessary `extract_slice` copies, and eliminate host-side `x.to(torch.float32)` pre-copies (load FP16/BF16 directly into UB and accumulate in FP32).
 - **Cube Small-Tile Erratum**: Whenever `(BM / 16) * (BN / 16) < 10`, insert `AscendC::PipeBarrier<PIPE_M>()` right after `Mmad` before `SetFlag<HardEvent::M_MTE1>()`.
 - **Grid Limit (`coreDim <= 65535`) & `int64` Offsets**: Never launch unbounded `grid = (cdiv(M, BLOCK_M),)` on large tensors — use persistent `min(num_aiv_cores, num_tiles)` loops and promote pointer offsets to `tl.int64`.

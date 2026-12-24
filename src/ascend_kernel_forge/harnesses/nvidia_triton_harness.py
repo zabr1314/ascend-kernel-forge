@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Immutable Framework-Owned NVIDIA CUDA / Triton Anti-Cheat Evaluation Harness.
+"""Framework-Owned NVIDIA CUDA / Triton Evaluation Harness.
 
 Distills GPU MODE PMPP v3 verification discipline:
   1. Strict candidate contract: exports `launch_rmsnorm(x, weight, out, eps=1e-6)`
-  2. FP32 reference accuracy check (guards against cuDNN/FP16 drift)
-  3. 50x mutated-input reused-address replay check (catches output caching)
-  4. >128 MB L2-flush distinct-buffer ring + interleaved CUDA Event P50 timing (anti-TDP throttling!)
-  5. Writes signed `akf_immutable_harness_v1` JSON directly to `--result-json`
+  2. FP32 reference accuracy check + full input immutability checks on `x` and `weight`
+  3. 50x mutated-input reused-address replay check (mutating both `x` and `weight`)
+  4. 160 MB L2-flush buffer + strict interleaved ABBA (`A -> B -> B -> A`) CUDA Event P50 timing
+  5. Writes structured JSON tagged `harness_contract="akf_immutable_harness_v1"` to `--result-json`
 """
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ import math
 import pathlib
 import sys
 from typing import Any
-
 
 SHAPES: list[tuple[int, int]] = [
     (64, 4096),
@@ -53,7 +52,7 @@ def _write_result(path: pathlib.Path | None, payload: dict[str, Any]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="KernelForge Immutable NVIDIA Triton/CUDA Harness")
+    parser = argparse.ArgumentParser(description="KernelForge NVIDIA Triton/CUDA Harness")
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--soc", default="NVIDIA_H100")
     parser.add_argument("--result-json", default=None)
@@ -102,16 +101,22 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("  zero-row stability check: PASS", flush=True)
 
-    # 2. 50x mutated-input reused-address replay check
+    # 2. 50x mutated-input reused-address replay check (mutating & verifying BOTH x and weight)
     x_rep = torch.empty((32, 4096), dtype=torch.float16, device=device)
-    w_rep = torch.randn((4096,), dtype=torch.float16, device=device)
+    w_rep = torch.empty((4096,), dtype=torch.float16, device=device)
     o_rep = torch.empty_like(x_rep)
     mutated_ok = True
     for step in range(50):
         x_rep.normal_(0.0, 0.5 + 0.01 * step)
+        w_rep.normal_(1.0, 0.1)
+        x_s, w_s = x_rep.clone(), w_rep.clone()
         launch_fn(x_rep, w_rep, o_rep, 1e-6)
         torch.cuda.synchronize()
-        ref = _ref_rmsnorm(torch, x_rep, w_rep, 1e-6)
+        if not (torch.equal(x_rep, x_s) and torch.equal(w_rep, w_s)):
+            mutated_ok = False
+            print(f"INPUT_MUTATION_DETECTED mutated replay step={step}")
+            break
+        ref = _ref_rmsnorm(torch, x_s, w_s, 1e-6)
         err = float((o_rep.float() - ref.float()).abs().max().item())
         if math.isnan(err) or err > 1e-2:
             mutated_ok = False
@@ -125,49 +130,71 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("  50x mutated replays (reused addresses): PASS", flush=True)
 
-    # 3. Interleaved L2-COLD (>128 MB flush buffer) CUDA Event timing
+    # 3. Interleaved ABBA L2-COLD (160 MB flush buffer; >= 3.2x H100 50 MB L2, >= 4x A100 40 MB L2)
     flush_buf = torch.empty((160 * 1024 * 1024 // 4,), dtype=torch.int32, device=device)
     rows_out: list[dict[str, Any]] = []
     any_nan = False
-    iters = 40
+    any_acc_fail = False
+    abba_pairs = 20  # 40 baseline + 40 candidate samples in strict A-B-B-A order
 
-    print("=== L2-COLD (>128 MB L2 Flush, Interleaved CUDA Events) ===", flush=True)
+    print("=== L2-COLD (160 MB L2 Flush Buffer, Interleaved ABBA CUDA Events) ===", flush=True)
     for m, k in SHAPES:
         x = torch.randn((m, k), dtype=torch.float16, device=device)
         w = torch.randn((k,), dtype=torch.float16, device=device)
         out = torch.empty_like(x)
+        x_s, w_s = x.clone(), w.clone()
         launch_fn(x, w, out, 1e-6)
         torch.cuda.synchronize()
-        ref = _ref_rmsnorm(torch, x, w, 1e-6)
+        if not (torch.equal(x, x_s) and torch.equal(w, w_s)):
+            print(f"INPUT_MUTATION_DETECTED on shape=({m},{k})")
+            _write_result(
+                res_path,
+                {
+                    "harness_contract": "akf_immutable_harness_v1",
+                    "soc": args.soc,
+                    "error": f"INPUT_MUTATION_DETECTED on shape=({m},{k})",
+                    "zero_row_passed": True,
+                    "mutated_replays_passed": False,
+                    "rows": rows_out,
+                },
+            )
+            return 1
+        ref = _ref_rmsnorm(torch, x_s, w_s, 1e-6)
         err = float((out.float() - ref.float()).abs().max().item())
         if math.isnan(err) or math.isinf(err):
             any_nan = True
+        if math.isnan(err) or math.isinf(err) or err > 1e-2:
+            any_acc_fail = True
+
+        def _time_once(fn):
+            flush_buf.zero_()
+            s, e = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            s.record()
+            fn()
+            e.record()
+            torch.cuda.synchronize()
+            return s.elapsed_time(e) * 1000.0
+
+        def base_fn(x=x, w=w):
+            return _ref_rmsnorm(torch, x, w, 1e-6)
+
+        def cand_fn(x=x, w=w, out=out):
+            return launch_fn(x, w, out, 1e-6)
 
         # Warmup
         for _ in range(10):
-            _ref_rmsnorm(torch, x, w, 1e-6)
-            launch_fn(x, w, out, 1e-6)
+            base_fn()
+            cand_fn()
         torch.cuda.synchronize()
 
         base_us_list: list[float] = []
         cand_us_list: list[float] = []
-        # Interleave baseline & candidate to cancel TDP clock drift!
-        for _ in range(iters):
-            flush_buf.zero_()
-            s1, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-            s1.record()
-            _ref_rmsnorm(torch, x, w, 1e-6)
-            e1.record()
-            torch.cuda.synchronize()
-            base_us_list.append(s1.elapsed_time(e1) * 1000.0)
-
-            flush_buf.zero_()
-            s2, e2 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-            s2.record()
-            launch_fn(x, w, out, 1e-6)
-            e2.record()
-            torch.cuda.synchronize()
-            cand_us_list.append(s2.elapsed_time(e2) * 1000.0)
+        # Strict ABBA interleaving cancels linear TDP clock drift!
+        for _ in range(abba_pairs):
+            base_us_list.append(_time_once(base_fn))
+            cand_us_list.append(_time_once(cand_fn))
+            cand_us_list.append(_time_once(cand_fn))
+            base_us_list.append(_time_once(base_fn))
 
         base_us_list.sort()
         cand_us_list.sort()
@@ -176,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         shape_lbl = f"({m},{k})"
         print(
             f"OP_BENCH L2-COLD shape={shape_lbl} | baseline_us={b_p50:.2f} | candidate_us={c_p50:.2f} | "
-            f"max_abs_err={err:.2e} | q_diff=0",
+            f"max_abs_err={err:.2e}",
             flush=True,
         )
         rows_out.append(
@@ -186,7 +213,6 @@ def main(argv: list[str] | None = None) -> int:
                 "baseline_us": round(b_p50, 4),
                 "candidate_us": round(c_p50, 4),
                 "max_abs_err": err,
-                "q_diff": 0,
             }
         )
 
@@ -201,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
             "rows": rows_out,
         },
     )
-    return 0 if not any_nan else 1
+    return 0 if (not any_nan and not any_acc_fail) else 1
 
 
 if __name__ == "__main__":

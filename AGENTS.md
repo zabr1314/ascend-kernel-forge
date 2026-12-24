@@ -1,40 +1,41 @@
-# AGENTS.md — KernelForge Thin-Verifier & Multi-Agent Protocol
+# AGENTS.md — KernelForge Verification & Multi-Agent Protocol
 
-> Drop this file (and any pack from `skills/`) into **Claude Code, Cursor, Codex, or Antigravity** to run the exact multi-agent hardware-in-the-loop workflow that delivered live breakthroughs across **NVIDIA GPUs (GPU MODE Peak 16/32 `#1`)**, **Huawei Ascend 910B4**, **MetaX C550 64GB (`20.22×`)**, and **LLM Pretraining (`modded-nanogpt#429` / `DualPolarMuon`)** — **with zero custom CLI lock-in**.
-
----
-
-## The Core Philosophy: *The Bitter Lesson* + Thin Unhackable Verifier
-
-1. **Keep orchestration razor-thin — let AI be AI**:
-   - Do **NOT** cage frontier or open-source coding models inside rigid search templates or brittle code-generation macros.
-   - Give the model the real source code, the 1-page hardware `SKILL.md` memory pack, and the raw compiler/runtime failure stack — then let it freely invent algorithms, packing layouts, and tiling schedules.
-2. **Lock down ONLY the few-hundred-line Silicon Judge**:
-   - The **only** hard engineering cage is an **immutable, agent-uneditable evaluation harness** (`src/ascend_kernel_forge/harnesses/`) that enforces:
-     - **Cold L2 cache** (`>320 MB` distinct buffer ring on Ascend 910B4, `>128 MB` L2 flush on NVIDIA / MetaX);
-     - **Interleaved ABBA timing** (cancels thermal/TDP clock throttling and cache warm-up bias);
-     - **50× in-place mutated-input replays** (reuses exact device pointer addresses to destroy static output caching / memoization);
-     - **Adversarial boundary suite** (all-zero rows, negative `kv_indices`, odd/unbalanced core tails, `D=256`, `K > 8192`, `N < 320`, `dtype` fallbacks);
-     - **Multi-seed statistical significance** (`n >= 4` independent seeds, one-sided `p < 0.05`, wall-clock parity) for ML training recipes.
-   - The Judge never negotiates: it returns **cold Pass/Fail + measured speedup + raw compiler/runtime stderr**.
+> Copy this file, `playbook/`, and your target chip pack from `skills/` into **Claude Code, Cursor, Codex, or Antigravity** to run the multi-agent protocol used across our NVIDIA GPU MODE, Huawei Ascend 910B4, MetaX C550, and `modded-nanogpt` runs — without needing the optional `akf` Python CLI.
 
 ---
 
-## 5-Role Multi-Agent Division & Adversarial Loop
+## Core Principle: *The Bitter Lesson* + Separate Verifier
 
-| Role | Responsibility | Detailed Spec |
+1. **Keep orchestration thin — let coding models explore freely**:
+   - Do not trap models inside rigid code-generation macros or fixed search templates.
+   - Give the model the real source code, the target chip's 1-page `skills/*/SKILL.md` notes, and raw compiler/runtime stderr — then let it propose algorithmic rewrites, packing layouts, and tiling schedules.
+2. **Keep the evaluation harness outside the candidate's write scope**:
+   - Every candidate is evaluated by a separate framework-owned harness (`src/ascend_kernel_forge/harnesses/`) enforcing:
+     - **Cold cache**: Ascend 910B4 `>320 MB` distinct input ring (`> 192 MB` L2); MetaX C550 `32–64 MB` (`4–8× 8 MB` L2); NVIDIA `160 MB` (`>= 3.2× H100 50 MB` L2); AMD MI300X best-effort `384 MB` (`> 256 MB` L3);
+     - **Interleaved ABBA timing (`A -> B -> B -> A`)** with hardware device events (`NPUGraph` P50 / `torch.npu.Event` / `torch.cuda.Event`) to cancel thermal/TDP clock drift;
+     - **50× in-place mutated-input replays** at the exact same device pointer address + full input immutability checks;
+     - **Boundary edge checks** (all-zero rows, non-zero negative `kv_indices`, odd/unbalanced core tails, `D=256`, `K > 8192`, `N < 320`);
+     - **Exact Student-t multi-seed statistics** (`n >= 4` independent seeds, one-sided `p < 0.05`, wall-clock parity) for ML training recipes.
+   - **Threat model**: In-process `exec_module` harnesses + AST Critic are designed to catch accidental/naive LLM reward hacking in trusted dev loops; for untrusted code, execute inside rootless `--network=none` containers (`DockerNPURunner`).
+   - Return only pass/fail, measured timings, structured JSON (`harness_contract: "akf_immutable_harness_v1"`), and raw stderr.
+
+---
+
+## Five-Role Multi-Agent Division
+
+| Role | Responsibility | Spec |
 |---|---|---|
-| **1. Scout** | Mine upstream repos, RFCs, and issues; whenever 1 bug is confirmed, sweep the entire codebase for sibling files sharing the same anti-pattern (e.g. `1 → 4` sweep in `vllm-ascend#28215`). | [`playbook/roles/01_scout.md`](playbook/roles/01_scout.md) |
-| **2. Solver** | Explore multiple bold algorithmic/tiling hypotheses in parallel using the target chip's 1-page `skills/*/SKILL.md` memory pack. | [`playbook/roles/02_solver.md`](playbook/roles/02_solver.md) |
-| **3. Red-Team Critic** | Adversarial auditor with **VETO power** before hardware run or PR open: hunts reward hacking, missing masks, zero-scale NaN, stride-2 bugs, CI breaks, and overstated claims. | [`playbook/roles/03_red_team_critic.md`](playbook/roles/03_red_team_critic.md) |
-| **4. Silicon Judge** | Executes the immutable harness on live hardware (or air-gapped Docker `--network=none`) and emits signed JSON + raw stderr tracebacks back to Solver. | [`playbook/roles/04_silicon_judge.md`](playbook/roles/04_silicon_judge.md) |
-| **5. HQ Orchestrator** | Enforces per-repo PR rate limits (never spam maintainers), routes work across non-overlapping repos in parallel, kills low-ROI branches fast, and escalates key trade-offs to the human lead. | [`playbook/roles/05_hq_orchestrator.md`](playbook/roles/05_hq_orchestrator.md) |
+| **1. Scout** | Mine upstream repos, RFCs, and issues; whenever 1 bug is confirmed, sweep sibling files for the same pattern (`vllm-ascend#28215`: 1 → 4 kernels). | [`playbook/roles/01_scout.md`](playbook/roles/01_scout.md) |
+| **2. Solver** | Explore parallel algorithmic/tiling hypotheses using the target chip's 1-page `skills/*/SKILL.md` pack. | [`playbook/roles/02_solver.md`](playbook/roles/02_solver.md) |
+| **3. Red-Team Critic** | Fresh-context reviewer with **VETO power** before hardware run or PR open: checks reward hacking, missing masks, zero-scale NaN, SMEM/UB spills, and overstated claims. | [`playbook/roles/03_red_team_critic.md`](playbook/roles/03_red_team_critic.md) |
+| **4. Silicon Judge** | Runs the framework-owned harness on target hardware (or `--network=none` container) and feeds structured JSON + raw stderr back to Solver. | [`playbook/roles/04_silicon_judge.md`](playbook/roles/04_silicon_judge.md) |
+| **5. HQ Orchestrator** | Enforces per-repo PR rate limits, routes work across non-overlapping repos, cuts low-ROI branches early, and escalates key trade-offs to the human lead. | [`playbook/roles/05_hq_orchestrator.md`](playbook/roles/05_hq_orchestrator.md) |
 
 ---
 
-## Non-Negotiable Ground Rules
+## Ground Rules
 
-- **Never fake or edit benchmark numbers**: Every published claim must link to verbatim live-silicon logs or third-party CI/PR evidence; always disclose losing shapes alongside winning shapes.
-- **Never claim unverified silicon**: Forward-looking profiles (e.g. `arch35` / Ascend 950) derived from public source MUST remain explicitly tagged `EXPERIMENTAL / live_silicon_verified=false`.
-- **Air-gap readiness**: For intranet R&D environments, enforce `airgap_strict=True` (Ollama / vLLM / SGLang domestic open-source endpoints only; blocks public hosts, `HTTP_PROXY`, and 3xx redirects).
-- **Milestone-driven cadence**: Advance on concrete verified milestones (CI green, live-card ABBA pass, maintainer review), never arbitrary waiting calendars.
+- **Never edit or cherry-pick benchmark numbers**: Link verbatim logs or public PR evidence, and disclose losing shapes alongside wins.
+- **Never mislabel unverified silicon or open PRs**: Mark forward-looking/pending profiles (`arch35`, `amd_rocm`) `EXPERIMENTAL / live_silicon_verified=false`, and clearly label open PRs as open.
+- **Air-gap readiness**: In intranet R&D environments, set `airgap_strict=True` (local Ollama / vLLM / SGLang endpoints only; blocks public hosts, `HTTP_PROXY`, and 3xx redirects).
+- **Milestone-driven cadence**: Advance on concrete verified milestones (CI green, live ABBA pass, maintainer review), not arbitrary waiting schedules.

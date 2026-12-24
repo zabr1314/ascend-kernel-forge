@@ -53,7 +53,19 @@ PLUGIN_REGISTRY: dict[str, BackendPlugin] = {
         default_backend="metax-triton",
         supported_backends=("metax-triton", "metax-maca"),
         verification_profile="single_op",
-        summary="Live C550 64GB verified (FlagGems-sglang#514: 20.22x / 10.27x ABBA): 64KB SMEM cap, GQA packing, native 16-bit MMA.",
+        summary="Live C550 64GB verified (#514/#515/fla#2311, 75 min / ¥7.67): 64KB SMEM, Wave64 <=16 warps, 4KB/thread pri_mem, ABBA.",
+    ),
+    "amd_rocm": BackendPlugin(
+        name="amd_rocm",
+        display_name="AMD Instinct MI300X (CDNA 3 gfx942 ROCm — Experimental)",
+        hardware_family="amd_gpu",
+        default_kb_target="amd_rocm",
+        default_soc="AMD_MI300X_gfx942",
+        default_operator="amd_rocm_rmsnorm",
+        default_backend="rocm-triton",
+        supported_backends=("rocm-triton",),
+        verification_profile="single_op",
+        summary="CPU contract-verified CDNA 3 profile (Wave64 <=16 warps, 64KB LDS, 384MB Infinity Cache flush); pending live ROCm run.",
     ),
     "nvidia": BackendPlugin(
         name="nvidia",
@@ -90,4 +102,4 @@ def get_plugin(name: str) -> BackendPlugin:
 
 
 def list_plugins() -> list[BackendPlugin]:
-    return [PLUGIN_REGISTRY[k] for k in ("ascend", "metax", "nvidia", "ml_training")]
+    return [PLUGIN_REGISTRY[k] for k in ("ascend", "metax", "amd_rocm", "nvidia", "ml_training")]

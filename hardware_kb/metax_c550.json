@@ -4,7 +4,7 @@
   "soc_examples": ["MetaX_C550_64GB", "MetaX_C500"],
   "verified_on": {
     "soc": "MetaX C550 64GB (maca arch 80, sGPU-M: Disabled, Driver 3.100.1, MACA 3.9.0.31, PyTorch 2.10.0+metax3.9.0.8, Triton 3.6.0)",
-    "source": "Verified on live MetaX C550 64GB via twin flagship PRs (51 min total, ¥5.22 voucher, ¥0 cash): flagos-ai/FlagGems-sglang#514 (extend_attention: 21/21 pass, 20.22x official 7-case geomean vs MTT S5000 19.58x, 10.27x independent ABBA, 27 min / ¥2.79) & flagos-ai/FlagGems-sglang#515 (context_attention: 37/37 pass, 5.37x official core 6-shape vs MTT S5000 3.28x, 9.45x full 10-shape, 24 min / ¥2.43), plus zabr1314/openkda-multi-backend@f93ae5d 32MB cold-L2 ABBA ledger.",
+    "source": "Verified on live MetaX C550 64GB across 3 upstream PRs (75 min total, ¥7.67 voucher, ¥0 cash): flagos-ai/FlagGems-sglang#514 (extend_attention: 21/21 pass, 20.22x official vs MTT S5000 19.58x, 10.27x ABBA, 27 min / ¥2.79), flagos-ai/FlagGems-sglang#515 (context_attention: 37/37 pass, 5.37x core vs MTT S5000 3.28x, 9.45x full, 24 min / ¥2.43), and fla-org/flash-linear-attention#2311 (first full MetaX backend, 21 Wave64 num_warps=32 fixes, chunk_kda 55.10x, 24 min / ¥2.45), plus zabr1314/openkda-multi-backend 32MB cold-L2 ABBA ledger.",
     "live_silicon_verified": true,
     "date": "2026-12-24"
   },
@@ -14,6 +14,9 @@
     "l2_mb": 8,
     "cold_l2_flush_bytes": 33554432,
     "wavefront_size": 64,
+    "max_threads_per_block": 1024,
+    "max_num_warps": 16,
+    "pri_mem_bytes_per_thread": 4096,
     "native_16bit_mma": true,
     "supports_triton_maca": true,
     "supports_tilelang": true
@@ -43,6 +46,16 @@
       "id": "METAX_SMEM_64KB_LIMIT",
       "severity": "fatal",
       "rule": "Per-AP shared memory on MetaX C550 is strictly 65,536 bytes (64 KB). With head_dim=128, BLOCK_N=64 + num_stages=2 overflows 64 KB (OutOfResources); with head_dim=256, generic tiling requests 73,728 B > 65,536 B and crashes. Use BLOCK_M=32, BLOCK_N=16, num_stages=2 for D=256 and BLOCK_N=16, num_stages=2 for D=128 (or <=32 KB BLOCK_M=32, BLOCK_N=16, num_warps=2, num_stages=1 with decoupled K/V for 2-block occupancy on FP32/TF32 context_attention)."
+    },
+    {
+      "id": "METAX_WAVE64_MAX_WARPS_16",
+      "severity": "fatal",
+      "rule": "Wave64 (warpSize=64) with 1,024 max threads/block means num_warps=32 launches 2,048 threads and crashes (`Triton Error [MACA]: invalid configuration argument`). Always cap num_warps <= 16 on backend=='maca' (validated across 21 fixes in fla-org/flash-linear-attention#2311)."
+    },
+    {
+      "id": "METAX_PRI_MEM_4KB_PER_THREAD",
+      "severity": "fatal",
+      "rule": "MACA caps per-thread private memory (`pri_mem_sz`) at 4 KB/thread. Large 2-D tiles with low warp counts (e.g. BT=128, D>=128, num_warps<=2) spill to ~5 KB/thread and fail at launch; cap BT<=64 with num_warps>=4 or route D>256 reductions to per-row kernels."
     },
     {
       "id": "METAX_KEEP_NUM_STAGES_2",

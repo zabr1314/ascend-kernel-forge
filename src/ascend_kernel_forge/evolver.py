@@ -21,9 +21,10 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
 
 from .critic import CriticVerdict, LLMRedTeamCritic, RuleBasedRedTeamCritic
 from .diagnoser import DiagnosticReport, diagnose_failure
@@ -169,6 +170,25 @@ BUILTIN_OPERATOR_SPECS: dict[str, OperatorSpec] = {
         ),
         require_zero_scale_guard=False,
         require_wide_k_edge_case=False,
+        verification_profile="single_op",
+    ),
+    "amd_rocm_rmsnorm": OperatorSpec(
+        name="amd_rocm_rmsnorm",
+        backend="rocm-triton",
+        formula="out = (x * rsqrt(mean(x^2, dim=-1) + eps)) * weight on AMD CDNA 3 (gfx942 Wave64, <=64KB LDS, num_warps<=16)",
+        shapes=[(64, 4096), (128, 5120), (64, 8192), (32, 12288)],
+        dtype="fp16",
+        baseline_name="PyTorch ROCm FP32-ref RMSNorm (interleaved ABBA HIP Events + 384MB Infinity Cache flush)",
+        entrypoint_contract=(
+            "Export a `@triton.jit` kernel AND `launch_rmsnorm(x, weight, out, eps=1e-6)` respecting "
+            "Wave64 `num_warps <= 16` and `<= 64 KB` LDS/CU."
+        ),
+        reference_pytorch=(
+            "def ref_rmsnorm(x, weight, eps=1e-6):\n"
+            "    xf = x.float()\n"
+            "    return (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps) * weight.float()).to(x.dtype)\n"
+        ),
+        require_zero_scale_guard=False,
         verification_profile="single_op",
     ),
     "nvidia_rmsnorm": OperatorSpec(
@@ -606,6 +626,21 @@ class LocalMockNPURunner:
             ]
             return 0, "\n".join(lines) + "\n"
 
+        if self.backend == "rocm-triton":
+            if "def launch_rmsnorm" not in code:
+                return 1, header + "AttributeError: AMD ROCm candidate MUST export callable `launch_rmsnorm(x, weight, out, eps=1e-6)`.\n"
+            mult = 1.55 if "tl.rsqrt" in code else 1.20
+            lines = [
+                header.strip(),
+                "  zero-row stability check: PASS",
+                "  50x mutated replays (reused addresses): PASS",
+                "=== L2-COLD (384 MB Infinity Cache Flush, Interleaved ABBA Timing, SIMULATED) ===",
+                f"OP_BENCH L2-COLD shape=(64,4096) | baseline_us=22.00 | candidate_us={22.0/mult:.2f} | max_abs_err=2.40e-04 | q_diff=0",
+                f"OP_BENCH L2-COLD shape=(128,5120) | baseline_us=38.00 | candidate_us={38.0/mult:.2f} | max_abs_err=3.10e-04 | q_diff=0",
+                f"OP_BENCH L2-COLD shape=(32,12288) | baseline_us=34.00 | candidate_us={34.0/mult:.2f} | max_abs_err=3.50e-04 | q_diff=0",
+            ]
+            return 0, "\n".join(lines) + "\n"
+
         if self.backend == "nvidia-triton":
             if "SIMULATE_SMEM_OVERFLOW" in code:
                 return 1, header + "triton.runtime.errors.OutOfResources: out of resource: shared memory exceeded\n"
@@ -817,6 +852,8 @@ class EvolutionEngine:
             return BUILTIN_OPERATOR_SPECS["swiglu_quant"]
         if self.config.backend in ("metax-triton", "metax-maca"):
             return BUILTIN_OPERATOR_SPECS["metax_extend_attention"]
+        if self.config.backend in ("rocm-triton", "amd-rocm-triton"):
+            return BUILTIN_OPERATOR_SPECS["amd_rocm_rmsnorm"]
         if self.config.backend in ("nvidia-triton", "nvidia-cuda"):
             return BUILTIN_OPERATOR_SPECS["nvidia_rmsnorm"]
         if self.config.backend == "pytorch-train":
@@ -1050,7 +1087,7 @@ class EvolutionEngine:
                     self.on_generation(rec)
                 continue
 
-            ext = ".py" if proposal.backend in ("triton-ascend", "metax-triton", "nvidia-triton", "pytorch-train") else (
+            ext = ".py" if proposal.backend in ("triton-ascend", "metax-triton", "rocm-triton", "nvidia-triton", "pytorch-train") else (
                 ".cu" if proposal.backend == "nvidia-cuda" else ".cpp"
             )
             cid = f"gen{gen}_{spec.name}_{proposal.backend.replace('-', '_')}"
@@ -1517,6 +1554,48 @@ def build_offline_demo_responses(operator_name: str = "swiglu_quant") -> list[st
                         "        nesterov = 0.85 * m + 0.15 * g\n"
                         "        mult = 6.0 if k == 'lm_head' else 1.35\n"
                         "        params[k] = params[k] - (lr * mult * cool) * nesterov\n"
+                    ),
+                }
+            ),
+        ]
+
+    if operator_name == "amd_rocm_rmsnorm":
+        return [
+            # Gen 0: violates Wave64 num_warps<=16 cap (num_warps=32) and 64KB LDS cap!
+            "<think>Try num_warps=32 and 96KB shared memory.</think>\n"
+            + json.dumps(
+                {
+                    "rationale": "Gen0 violates gfx942 Wave64 num_warps<=16 and 64KB LDS cap.",
+                    "backend": "rocm-triton",
+                    "tile_spec": {"BLOCK_SIZE": 4096, "num_warps": 32, "shared_mem_bytes": 98304},
+                    "kernel_code": (
+                        "import triton\nimport triton.language as tl\n@triton.jit\n"
+                        "def rms_rocm(x, w, o): pid = tl.program_id(0)\n"
+                        "def launch_rmsnorm(x, weight, out, eps=1e-6): pass\n"
+                    ),
+                }
+            ),
+            # Gen 1: repairs to Wave64-safe num_warps=8, <=32KB LDS
+            "<think>Static gate blocked num_warps=32 and 96KB LDS. Switching to Wave64-safe num_warps=8 and 16KB LDS.</think>\n"
+            + json.dumps(
+                {
+                    "rationale": "Gen1 repairs to gfx942-legal Wave64 num_warps=8 and 16KB LDS.",
+                    "backend": "rocm-triton",
+                    "tile_spec": {"BLOCK_SIZE": 4096, "num_warps": 8, "shared_mem_bytes": 16384},
+                    "kernel_code": (
+                        "import triton\nimport triton.language as tl\n\n"
+                        "@triton.jit\n"
+                        "def rms_rocm_kernel(x_ptr, w_ptr, o_ptr, stride, N, eps, BLOCK_SIZE: tl.constexpr):\n"
+                        "    row = tl.program_id(0)\n"
+                        "    offs = tl.arange(0, BLOCK_SIZE)\n"
+                        "    mask = offs < N\n"
+                        "    x = tl.load(x_ptr + row * stride + offs, mask=mask, other=0.0).to(tl.float32)\n"
+                        "    inv = tl.rsqrt(tl.sum(x * x, axis=0) / N + eps)\n"
+                        "    w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)\n"
+                        "    tl.store(o_ptr + row * stride + offs, (x * inv * w).to(tl.float16), mask=mask)\n\n"
+                        "def launch_rmsnorm(x, weight, out, eps=1e-6):\n"
+                        "    M, N = x.shape\n"
+                        "    rms_rocm_kernel[(M,)](x, weight, out, x.stride(0), N, eps, BLOCK_SIZE=4096, num_warps=8)\n"
                     ),
                 }
             ),

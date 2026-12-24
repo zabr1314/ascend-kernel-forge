@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import ast
+import io
 import json
 import math
 import pathlib
 import re
+import tokenize
 from dataclasses import dataclass, field
 from importlib import resources
 from typing import Any
-
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 KB_DIR = REPO_ROOT / "hardware_kb"
@@ -36,6 +37,12 @@ KB_ALIASES = {
     "c500": "metax_c550.json",
     "mxmaca": "metax_c550.json",
     "maca": "metax_c550.json",
+    "amd": "amd_rocm_mi300x.json",
+    "rocm": "amd_rocm_mi300x.json",
+    "amd_rocm": "amd_rocm_mi300x.json",
+    "amd-rocm": "amd_rocm_mi300x.json",
+    "mi300x": "amd_rocm_mi300x.json",
+    "gfx942": "amd_rocm_mi300x.json",
     "ml-training": "ml_training_rigor.json",
     "pytorch-train": "ml_training_rigor.json",
     "optimizer": "ml_training_rigor.json",
@@ -346,6 +353,15 @@ def _infer_block_k_from_triton_code(code: str) -> int:
     return max(candidates) if candidates else 0
 
 
+def _strip_python_comments(code: str) -> str:
+    """Remove Python `# ...` comments so comment strings cannot bypass static code checks."""
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(code).readline)
+        return tokenize.untokenize(tok for tok in tokens if tok.type != tokenize.COMMENT)
+    except (tokenize.TokenError, IndentationError):
+        return re.sub(r"#[^\n]*", "", code)
+
+
 _ZERO_SCALE_GUARD_RE = re.compile(
     r"(?:"
     r"tl\.where\s*\([^)]*(?:absmax|row_max|max_abs|scale|denom)[^)]*(?:==|<=|>|!=)\s*0(?:\.0)?"
@@ -411,7 +427,8 @@ def static_lint_kernel_source(
                 warnings.append(
                     f"Triton UB near limit on {kb.arch_id}: estimated {est_ub // 1024}KB > safe {usable // 1024}KB."
                 )
-        if require_zero_scale_guard and not _ZERO_SCALE_GUARD_RE.search(code):
+        code_no_comments = _strip_python_comments(code)
+        if require_zero_scale_guard and not _ZERO_SCALE_GUARD_RE.search(code_no_comments):
             errors.append(
                 "Missing explicit zero-scale guard (e.g., inv_scale = tl.where(row_max > 0.0, 127.0 / row_max, 0.0)) "
                 "for dynamic quantization kernel (bare tl.clamp on output does not prevent 0/0 NaN)."
@@ -458,6 +475,24 @@ def static_lint_kernel_source(
         bn = _safe_int(spec.get("BLOCK_N", 0), 0) or 0
         bm = _safe_int(spec.get("BLOCK_M", 0), 0) or 0
         stages = _safe_int(spec.get("num_stages", 2), 2) or 2
+        spec_nw = _safe_int(spec.get("num_warps", 4), 4)
+        code_nws = [int(m.group(1)) for m in re.finditer(r"num_warps\s*=\s*(\d+)", code)]
+        eff_nw = max([spec_nw or 0, *code_nws])
+        if eff_nw > 16:
+            errors.append(
+                f"METAX_WAVE64_MAX_WARPS_16: num_warps={eff_nw} exceeds Wave64 1,024-thread launch cap on MetaX C550 "
+                "(warp_size=64 -> num_warps <= 16; validated on fla-org/flash-linear-attention#2311)."
+            )
+        if (spec_nw == 8 or 8 in code_nws) and head_d >= 128 and "tl.dot" in code:
+            errors.append(
+                "METAX_FLAT_GRID_NO_NUM_WARPS_8: num_warps=8 on D>=128 tl.dot causes silent numerical corruption "
+                "(diff > 0.2) in Triton 3.6.0 MACA; use num_warps=2 or 4."
+            )
+        if bm >= 128 and head_d >= 128 and eff_nw <= 2:
+            errors.append(
+                f"METAX_PRI_MEM_4KB_PER_THREAD: BLOCK_M={bm}, BLOCK_D={head_d}, num_warps={eff_nw} risks exceeding "
+                "MACA's 4 KB/thread private-memory hard cap (pri_mem_sz); cap BT<=64 with num_warps>=4."
+            )
         if smem_est is None:
             errors.append("Non-integer shared_mem_bytes in MetaX tile_spec.")
         else:
@@ -475,6 +510,27 @@ def static_lint_kernel_source(
                     "METAX_KEEP_NUM_STAGES_2: num_stages=1 loses software pipelining (~3.8x slower on MetaX C550); "
                     "shrink BLOCK_N to 16 instead of dropping num_stages."
                 )
+
+    elif backend in ("rocm-triton", "amd-rocm-triton"):
+        try:
+            ast.parse(code)
+        except SyntaxError as exc:
+            errors.append(f"Python/Triton syntax error at line {exc.lineno}: {exc.msg}")
+        if "@triton.jit" not in code:
+            errors.append("AMD ROCm Triton candidate must define at least one @triton.jit kernel.")
+        if "tl.program_id" not in code:
+            errors.append("AMD ROCm Triton kernel must index grid blocks via tl.program_id(...).")
+        spec_nw = _safe_int(spec.get("num_warps", 4), 4)
+        code_nws = [int(m.group(1)) for m in re.finditer(r"num_warps\s*=\s*(\d+)", code)]
+        eff_nw = max([spec_nw or 0, *code_nws])
+        if eff_nw <= 0 or eff_nw > 16:
+            errors.append(
+                f"ROCM_WAVE64_MAX_WARPS_16: num_warps={eff_nw} invalid on CDNA 3 Wave64 (must be in 1..16)."
+            )
+        lds_cap = int(kb.raw.get("sram_bytes", {}).get("lds_per_cu", 65536))
+        smem_est = _safe_int(spec.get("shared_mem_bytes", 0), 0)
+        if smem_est is not None and smem_est > lds_cap:
+            errors.append(f"ROCM_LDS_64KB_CAP: shared memory {smem_est}B exceeds gfx942 64KB LDS/CU cap.")
 
     elif backend == "nvidia-triton":
         try:
@@ -511,10 +567,17 @@ def static_lint_kernel_source(
             errors.append("ML training candidate must export `def optimizer_step(params, grads, state, lr, step_idx)`.")
         if tree is not None and forbid_eigh_svd:
             for node in ast.walk(tree):
-                if isinstance(node, ast.Call):
+                if isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        if alias.name in ("eigh", "svd", "svdvals", "eig", "pinv"):
+                            errors.append(
+                                f"FORBIDDEN_EIGH_SVD: AST detected disallowed import `{alias.name}` "
+                                "(use zero-eigh Newton-Schulz or diagonal/EMA preconditioning)."
+                            )
+                elif isinstance(node, ast.Call):
                     fn = node.func
                     name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
-                    if name in ("eigh", "svd", "svdvals", "eig"):
+                    if name in ("eigh", "svd", "svdvals", "eig", "pinv"):
                         errors.append(
                             f"FORBIDDEN_EIGH_SVD: AST detected disallowed `{name}()` call "
                             "(use zero-eigh Newton-Schulz or diagonal/EMA preconditioning)."
@@ -522,7 +585,7 @@ def static_lint_kernel_source(
     else:
         errors.append(
             f"Unsupported backend '{backend}'. Expected one of: "
-            "'triton-ascend', 'ascend-c', 'metax-triton', 'metax-maca', 'nvidia-triton', 'nvidia-cuda', 'pytorch-train'."
+            "'triton-ascend', 'ascend-c', 'metax-triton', 'metax-maca', 'rocm-triton', 'nvidia-triton', 'nvidia-cuda', 'pytorch-train'."
         )
 
     return StaticKernelLintResult(

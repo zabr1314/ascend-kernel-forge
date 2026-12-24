@@ -5,7 +5,7 @@ description: Practical Ascend C vector/reduction kernel engineering & CANNJudge 
 
 # Huawei Ascend C Vector / Reduction & S10 Competition Playbook
 
-> Distilled from live Ascend 910B4 (`CANN 9.2.1`) W8A8 / FP16 Ascend C production kernels (`1.29×–2.01×` standalone, `15/17` beating official fused `npu_add_rms_norm_dynamic_quant`) and Ascend AI Innovation Contest S10 (`cannjudge.cn`).
+> Distilled from live Ascend 910B4 (`CANN 9.2.1`) W8A8 / FP16 Ascend C production kernels (`1.29×–2.01×` standalone; `15/17` shapes faster than `npu_add_rms_norm_dynamic_quant`, `2/17` slower — see `kernels/w8a8_transformer_mlp/results/`) and Ascend AI Innovation Contest S10 (`cannjudge.cn`).
 
 ## 1. Safe UB Memory Budget & 1-Pass Ping-Pong Pattern
 - Physical UB on 910B4 is **`192 KB`**; keep active working buffers **`<= 184 KB`** (leave `>= 8 KB` compiler/stack reserve).

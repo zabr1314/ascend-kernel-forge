@@ -4,8 +4,8 @@ from .critic import CriticVerdict, LLMRedTeamCritic, RuleBasedRedTeamCritic
 from .diagnoser import DiagnosticFinding, DiagnosticReport, diagnose_failure, diagnose_timeline
 from .evolver import (
     BUILTIN_OPERATOR_SPECS,
-    CandidateProposal,
     DOMESTIC_LLM_PRESETS,
+    CandidateProposal,
     DockerNPURunner,
     EvolutionConfig,
     EvolutionEngine,
@@ -24,6 +24,7 @@ from .evolver import (
     generate_valid_tile_candidates,
     is_airgap_safe_url,
 )
+from .gauntlet import ExploitResult, GauntletReport, run_anti_cheat_gauntlet, run_guarded_runtime_judge
 from .harnesses import get_harness_path
 from .kb import (
     HardwareKB,
@@ -60,6 +61,8 @@ __all__ = [
     "EvolutionConfig",
     "EvolutionEngine",
     "EvolutionResult",
+    "ExploitResult",
+    "GauntletReport",
     "GenerationRecord",
     "HardwareKB",
     "HardwareRunner",
@@ -91,6 +94,8 @@ __all__ = [
     "list_plugins",
     "load_kb",
     "parse_benchmark_log",
+    "run_anti_cheat_gauntlet",
+    "run_guarded_runtime_judge",
     "static_lint_kernel_source",
     "verify_benchmark_log",
     "verify_ml_training_result",

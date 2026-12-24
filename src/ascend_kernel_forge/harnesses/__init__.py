@@ -18,6 +18,8 @@ def get_harness_path(operator_name: str, backend: str) -> pathlib.Path:
         return HARNESS_DIR / "ascendc_gemm_pdl_harness.py"
     if backend in ("metax-triton", "metax-maca"):
         return HARNESS_DIR / "metax_triton_harness.py"
+    if backend in ("rocm-triton", "amd-rocm-triton"):
+        return HARNESS_DIR / "amd_rocm_triton_harness.py"
     if backend in ("nvidia-triton", "nvidia-cuda"):
         return HARNESS_DIR / "nvidia_triton_harness.py"
     if backend == "pytorch-train":

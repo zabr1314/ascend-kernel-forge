@@ -22,8 +22,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Protocol, Sequence
-
+from collections.abc import Sequence
+from typing import Any, Protocol
 
 DOMESTIC_LLM_PRESETS: dict[str, dict[str, str]] = {
     "ollama": {
@@ -223,7 +223,7 @@ class OpenAICompatibleLLMClient:
         temperature: float = 0.2,
         max_tokens: int = 4096,
         timeout_sec: int = 300,
-    ) -> "OpenAICompatibleLLMClient":
+    ) -> OpenAICompatibleLLMClient:
         key = preset.strip().lower()
         if key not in DOMESTIC_LLM_PRESETS and not base_url:
             raise ValueError(

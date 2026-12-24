@@ -5,7 +5,7 @@ description: Live-verified NVIDIA A100 / H100 / L4 / B200 CUDA & Triton optimiza
 
 # NVIDIA GPU (`A100 / H100 / L4 / B200`) Kernel Optimization & Anti-Cheat Pack
 
-> **Live-Silicon Verified** across 32 leaderboards on [gpumode.com](https://www.gpumode.com/) (`zabr1314/gpumode-ai-kernels`: **Peak 16/32 Global `#1` (50.0%)**, H100 `conv2d_v3` `#1` at `4,374.155 µs`, A100 `histogram_v3` `#1` at `15.811 µs`, L4 `6/8 #1` & `8/8` Top-2, zero-local-hardware blind B200 `#3` within 32 ns of `#1`).
+> **Live-Silicon Verified** across 32 leaderboards on [gpumode.com](https://www.gpumode.com/) (`zabr1314/gpumode-ai-kernels`, snapshot as of 2026-12-20: Peak 16/32 `#1` (50.0%), H100 `conv2d_v3` `#1` at `4,374.155 µs`, A100 `histogram_v3` `#1` at `15.811 µs`, L4 `6/8 #1` & `8/8` Top-2, zero-local-hardware blind B200 `#3` within 32 ns of `#1`; see repo README for per-board snapshots and dates).
 
 ## 1. Hard Silicon Caps (Ampere / Ada / Hopper)
 - **A100 (`sm_80`)**: `108 SMs`, `40 MB L2`, `164 KB` max dynamic SMEM/SM, `255` regs/thread.
@@ -22,7 +22,7 @@ description: Live-verified NVIDIA A100 / H100 / L4 / B200 CUDA & Triton optimiza
 - **Blind-Next-Gen Transfer (B200)**: When targeting hardware you do not own locally, lean on clean memory-coalescing, warp-uniform control flow, low register pressure, and SMEM-conservative tiles rather than brittle SM-count hardcoding.
 
 ## 3. Non-Negotiable Anti-Cheat Verification Rules
-1. **L2 Flush (`>128 MB`)**: Zero/sweep a `>= 160 MB` flush buffer before every timed iteration so memory-bound kernels cannot ride warm 40–50 MB L2 caches.
+1. **L2 Flush (`160 MB`)**: Zero/sweep a `>= 160 MB` flush buffer before every timed iteration (`>= 3.2×` H100 50 MB L2, `4×` A100 40 MB L2; raise to `>= 256 MB` on B200 128 MB L2).
 2. **Interleaved ABBA CUDA Events**: Never time asynchronous CUDA launches with Python `time.perf_counter()` without `torch.cuda.synchronize()`.
 3. **50× Mutated Reused-Address Replays**: Overwrite input tensors in-place at the exact same `data_ptr()` 50× to destroy pointer-keyed output caching.
 4. **Tail & Alignment Torture**: Test non-power-of-2 sizes, odd lengths, empty inputs, and NaN/Inf guards before trusting any speedup number.
