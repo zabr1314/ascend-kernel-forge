@@ -1,0 +1,57 @@
+{
+  "arch_id": "nvidia-ampere-hopper",
+  "verification_status": "LIVE_SILICON_VERIFIED",
+  "soc_examples": ["NVIDIA_A100_SXM4_40GB", "NVIDIA_H100_SXM5_80GB", "NVIDIA_L4", "NVIDIA_B200_BLIND_VERIFIED"],
+  "verified_on": {
+    "source": "Distilled from GPU MODE PMPP v3 32-leaderboard campaign (Peak 16/32 #1: H100 conv2d_v3 #1, A100 histogram_v3 #1, L4 6/8 #1 & 8/8 Top-2, blind B200 #3)",
+    "live_silicon_verified": true,
+    "date": "2026-12-20"
+  },
+  "topology": {
+    "a100_sms": 108,
+    "h100_sms": 132,
+    "l4_sms": 58,
+    "warp_size": 32,
+    "a100_l2_mb": 40,
+    "h100_l2_mb": 50
+  },
+  "sram_bytes": {
+    "a100_smem_per_sm": 167936,
+    "h100_smem_per_sm": 233472,
+    "l4_smem_per_sm": 102400,
+    "max_registers_per_thread": 255
+  },
+  "measured_microprobes_us": {
+    "h100_conv2d_v3_rank1_us": 4374.16,
+    "a100_histogram_v3_rank1_us": 15.81,
+    "a100_sort_v3_rank1_us": 1530.58,
+    "l4_prefixsum_v3_rank1_us": 8408.75
+  },
+  "hard_invariants": [
+    {
+      "id": "NVIDIA_L2_FLUSH_MANDATORY",
+      "severity": "fatal",
+      "rule": "Always flush GPU L2 cache (>128 MB distinct buffer ring or explicit L2 flush tensor) between timed iterations; L2-hot timing inflates memory-bound kernels by 2x-5x."
+    },
+    {
+      "id": "NVIDIA_INTERLEAVED_TDP_TIMING",
+      "severity": "perf_critical",
+      "rule": "Interleave baseline and candidate kernel measurements with CUDA Event timers to eliminate TDP thermal/power clock-throttling bias over long sweeps."
+    },
+    {
+      "id": "NVIDIA_MUTATED_REPLAY_ANTI_CACHE",
+      "severity": "correctness",
+      "rule": "Run 50x mutated-input reused-address replays to catch static output memoization or pointer-keyed caching hacks."
+    },
+    {
+      "id": "NVIDIA_CUDNN_920_FP32_REF_CHECK",
+      "severity": "correctness",
+      "rule": "Validate numeric accuracy against a clean FP32 reference (max_abs_err + rtol), never solely against vendor FP16 kernels where cuDNN 9.20 precision drift can mask subtle bugs."
+    },
+    {
+      "id": "NVIDIA_SMEM_AND_REG_SPILL",
+      "severity": "perf_critical",
+      "rule": "Keep dynamic shared memory strictly <= 164 KB (A100) / <= 228 KB (H100) and eliminate ptxas local-memory register spills (>0 bytes stack frame / spill stores)."
+    }
+  ]
+}

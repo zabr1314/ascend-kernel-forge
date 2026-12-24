@@ -1,4 +1,4 @@
-"""Anti-Cheat Benchmark Log & Structured Harness Result Verifier for AscendKernelForge."""
+"""Anti-Cheat Benchmark Log, Immutable Kernel JSON & Multi-Seed ML Training Verifier."""
 from __future__ import annotations
 
 import math
@@ -67,11 +67,7 @@ class AntiCheatPolicy:
 
 @dataclass
 class SingleOpAntiCheatPolicy:
-    """Strict anti-cheat policy for Triton-Ascend / Ascend C single-operator benchmarks (e.g. swiglu_quant).
-
-    Note: `max_q_diff` defaults to 1 to match live Ascend 910B4 Triton FP32 reciprocal rounding
-    (as measured on PR #28168); set `max_q_diff=0` when requiring bit-exact Ascend C parity.
-    """
+    """Strict anti-cheat policy for Triton/CUDA/Ascend single-operator benchmarks."""
 
     max_abs_err: float = 1e-2
     max_q_diff: int = 1
@@ -81,6 +77,18 @@ class SingleOpAntiCheatPolicy:
     require_l2_cold: bool = True
     min_shapes: int = 3
     forbid_nan: bool = True
+
+
+@dataclass
+class MLTrainingAntiCheatPolicy:
+    """Strict scientific rigor policy distilled from DualPolarMuon & modded-nanogpt Track 3."""
+
+    min_seeds: int = 4
+    max_p_value: float = 0.05
+    max_wallclock_overhead_ratio: float = 2.5
+    require_zero_eigh_svd: bool = True
+    require_deterministic: bool = True
+    require_strict_improvement: bool = True
 
 
 def _safe_geomean_ratios(pairs: list[tuple[float, float]]) -> float:
@@ -104,9 +112,13 @@ class VerificationReport:
     single_op_rows: list[SingleOpBenchRow] = field(default_factory=list)
     zero_row_verified: bool = False
     max_observed_q_diff: int = 0
+    ml_metrics: dict[str, Any] = field(default_factory=dict)
     violations: list[str] = field(default_factory=list)
 
-    def summarize(self, regime: str = "L2-COLD") -> dict[str, float | int]:
+    def summarize(self, regime: str = "L2-COLD") -> dict[str, Any]:
+        if self.ml_metrics:
+            return dict(self.ml_metrics)
+
         sub = [r for r in self.rows if r.regime == regime and r.pdl_us > 0]
         if sub:
             win_out = sum(1 for r in sub if r.aclnn_out_us > 0 and r.pdl_us < r.aclnn_out_us)
@@ -155,7 +167,6 @@ _SINGLE_OP_ROW_RE = re.compile(
     r"^\s*OP_BENCH\s+(L2-HOT|L2-COLD)\s+shape=([^\s|]+)\s*\|\s*baseline_us=([0-9.]+)\s*\|\s*"
     r"candidate_us=([0-9.]+)\s*\|\s*max_abs_err=([0-9.eE+-]+)(?:\s*\|\s*q_diff=(\d+))?"
 )
-# Match actual numeric failure NaN/Inf, avoiding benign phrases like "zero NaN" or "NaN-free"
 _BAD_NAN_INF_RE = re.compile(
     r"(?:err|val|max_abs_err|scale|output|serial|pdl|mix)\s*=\s*(?:nan|inf|-inf)\b"
     r"|MISMATCH[^\n]*\b(?:nan|inf)\b"
@@ -302,7 +313,7 @@ def verify_benchmark_log(log_text: str, policy: AntiCheatPolicy | None = None) -
 
 
 def verify_single_op_log(log_text: str, policy: SingleOpAntiCheatPolicy | None = None) -> VerificationReport:
-    """Parse single-operator (e.g. Triton-Ascend swiglu_quant) log and enforce strict anti-cheat gates."""
+    """Parse single-operator log and enforce strict anti-cheat gates."""
     pol = policy or SingleOpAntiCheatPolicy()
     rep = parse_benchmark_log(log_text)
     violations: list[str] = []
@@ -340,10 +351,7 @@ def verify_structured_harness_result(
     result: dict[str, Any],
     policy: SingleOpAntiCheatPolicy | None = None,
 ) -> VerificationReport:
-    """Verify machine-generated JSON output written directly by an immutable framework-owned harness.
-
-    Cannot be spoofed by untrusted LLM stdout prints.
-    """
+    """Verify machine-generated JSON written directly by an immutable framework kernel harness."""
     pol = policy or SingleOpAntiCheatPolicy()
     rows: list[SingleOpBenchRow] = []
     max_err = 0.0
@@ -376,9 +384,7 @@ def verify_structured_harness_result(
     cold_rows = [r for r in rows if r.regime == "L2-COLD"]
 
     if pol.require_l2_cold and len(cold_rows) < pol.min_shapes:
-        violations.append(
-            f"Only {len(cold_rows)} L2-COLD rows verified (minimum {pol.min_shapes} required)."
-        )
+        violations.append(f"Only {len(cold_rows)} L2-COLD rows verified (minimum {pol.min_shapes} required).")
     if any(r.baseline_us <= 0 or r.candidate_us <= 0 for r in rows):
         violations.append("Invalid non-positive latency (<= 0 us) detected.")
     if max_err > pol.max_abs_err:
@@ -403,5 +409,62 @@ def verify_structured_harness_result(
         single_op_rows=rows,
         zero_row_verified=zero_row_ok,
         max_observed_q_diff=max_q_diff,
+        violations=violations,
+    )
+
+
+def verify_ml_training_result(
+    result: dict[str, Any],
+    policy: MLTrainingAntiCheatPolicy | None = None,
+) -> VerificationReport:
+    """Verify multi-seed statistical significance & zero-eigh compliance from `ml_training_harness.py`."""
+    pol = policy or MLTrainingAntiCheatPolicy()
+    violations: list[str] = []
+
+    if result.get("harness_contract") != "akf_immutable_harness_v1":
+        violations.append("Missing immutable framework harness signature (akf_immutable_harness_v1).")
+    if result.get("has_nan_or_inf"):
+        violations.append("Training diverged with NaN/Inf.")
+    if pol.require_zero_eigh_svd and not result.get("zero_eigh_svd_passed", False):
+        violations.append("Failed AST zero-eigh/zero-svd contract.")
+    if pol.require_deterministic and not result.get("deterministic_passed", False):
+        violations.append("Failed deterministic seed-replay parity check.")
+
+    seeds = int(result.get("seeds", 0))
+    if seeds < pol.min_seeds:
+        violations.append(f"Only {seeds} independent seeds evaluated (minimum {pol.min_seeds} required).")
+
+    p_val = float(result.get("p_value", 1.0))
+    rel_red = float(result.get("relative_loss_reduction", 0.0))
+    overhead = float(result.get("wallclock_overhead_ratio", 999.0))
+    if pol.require_strict_improvement and rel_red <= 0.0:
+        violations.append(f"Candidate did not reduce mean validation loss (relative_loss_reduction={rel_red:.4f}).")
+    if p_val > pol.max_p_value:
+        violations.append(
+            f"Not statistically significant across {seeds} seeds: p={p_val:.5f} > alpha={pol.max_p_value}."
+        )
+    if overhead > pol.max_wallclock_overhead_ratio:
+        violations.append(
+            f"Wall-clock overhead {overhead:.2f}x exceeds budget {pol.max_wallclock_overhead_ratio:.2f}x."
+        )
+
+    ml_metrics = {
+        "seeds": seeds,
+        "baseline_mean_loss": result.get("baseline_mean_loss"),
+        "candidate_mean_loss": result.get("candidate_mean_loss"),
+        "relative_loss_reduction": rel_red,
+        "t_stat": result.get("t_stat"),
+        "p_value": p_val,
+        "wallclock_overhead_ratio": overhead,
+    }
+    return VerificationReport(
+        passed_anti_cheat=len(violations) == 0,
+        correctness_shapes=seeds,
+        max_observed_abs_err=0.0,
+        mutated_replays_verified=bool(result.get("deterministic_passed", False)),
+        n_lt_320_verified=False,
+        k_gt_4096_verified=False,
+        nz_baseline_enabled=False,
+        ml_metrics=ml_metrics,
         violations=violations,
     )

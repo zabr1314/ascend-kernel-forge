@@ -1,5 +1,6 @@
-"""AscendKernelForge: Air-gapped hardware-in-the-loop Ascend C / Triton kernel evolution engine."""
+"""KernelForge / AscendKernelForge: Multi-backend verifiable AI-for-Systems evolution engine."""
 
+from .critic import CriticVerdict, LLMRedTeamCritic, RuleBasedRedTeamCritic
 from .diagnoser import DiagnosticFinding, DiagnosticReport, diagnose_failure, diagnose_timeline
 from .evolver import (
     BUILTIN_OPERATOR_SPECS,
@@ -33,12 +34,15 @@ from .kb import (
     load_kb,
     static_lint_kernel_source,
 )
+from .plugins import PLUGIN_REGISTRY, BackendPlugin, get_plugin, list_plugins
 from .verifier import (
     AntiCheatPolicy,
+    MLTrainingAntiCheatPolicy,
     SingleOpAntiCheatPolicy,
     VerificationReport,
     parse_benchmark_log,
     verify_benchmark_log,
+    verify_ml_training_result,
     verify_single_op_log,
     verify_structured_harness_result,
 )
@@ -46,7 +50,9 @@ from .verifier import (
 __all__ = [
     "AntiCheatPolicy",
     "BUILTIN_OPERATOR_SPECS",
+    "BackendPlugin",
     "CandidateProposal",
+    "CriticVerdict",
     "DOMESTIC_LLM_PRESETS",
     "DiagnosticFinding",
     "DiagnosticReport",
@@ -58,11 +64,15 @@ __all__ = [
     "HardwareKB",
     "HardwareRunner",
     "LLMClient",
+    "LLMRedTeamCritic",
     "LocalMockNPURunner",
     "LocalNPURunner",
+    "MLTrainingAntiCheatPolicy",
     "OfflineScriptedLLMClient",
     "OpenAICompatibleLLMClient",
     "OperatorSpec",
+    "PLUGIN_REGISTRY",
+    "RuleBasedRedTeamCritic",
     "SRAMCheckResult",
     "SSHNPURunner",
     "SingleOpAntiCheatPolicy",
@@ -76,11 +86,14 @@ __all__ = [
     "diagnose_timeline",
     "generate_valid_tile_candidates",
     "get_harness_path",
+    "get_plugin",
     "is_airgap_safe_url",
+    "list_plugins",
     "load_kb",
     "parse_benchmark_log",
     "static_lint_kernel_source",
     "verify_benchmark_log",
+    "verify_ml_training_result",
     "verify_single_op_log",
     "verify_structured_harness_result",
 ]

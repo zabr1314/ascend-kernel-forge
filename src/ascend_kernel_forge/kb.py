@@ -1,4 +1,4 @@
-"""Hardware Silicon Knowledge Base & Static SRAM / Wave-Balance / Kernel Lint Validator."""
+"""Hardware Silicon & Scientific Rigor Knowledge Base + Static SRAM / UB / AST Lint Gate."""
 from __future__ import annotations
 
 import ast
@@ -14,7 +14,6 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 KB_DIR = REPO_ROOT / "hardware_kb"
 
-# Explicit SKU mapping: never silently alias higher-core 910B1/910C SKUs to 20-AIC 910B4!
 KB_ALIASES = {
     "dav-c220": "dav_c220_910b4.json",
     "dav-c220-910b4": "dav_c220_910b4.json",
@@ -27,6 +26,14 @@ KB_ALIASES = {
     "950dt": "arch35_ascend950.json",
     "ascend950dt": "arch35_ascend950.json",
     "a5": "arch35_ascend950.json",
+    "nvidia": "nvidia_hopper_ampere.json",
+    "h100": "nvidia_hopper_ampere.json",
+    "a100": "nvidia_hopper_ampere.json",
+    "sm_80": "nvidia_hopper_ampere.json",
+    "sm_90": "nvidia_hopper_ampere.json",
+    "ml-training": "ml_training_rigor.json",
+    "pytorch-train": "ml_training_rigor.json",
+    "optimizer": "ml_training_rigor.json",
 }
 
 UNVERIFIED_SKU_WARNINGS = {
@@ -60,31 +67,31 @@ class HardwareKB:
 
     @property
     def aic_cores(self) -> int:
-        return int(self.raw["topology"]["aic_cores"])
+        return int(self.raw.get("topology", {}).get("aic_cores", 0))
 
     @property
     def aiv_cores(self) -> int:
-        return int(self.raw["topology"]["aiv_cores"])
+        return int(self.raw.get("topology", {}).get("aiv_cores", 0))
 
     @property
     def l1_bytes(self) -> int:
-        return int(self.raw["sram_bytes"]["l1"])
+        return int(self.raw.get("sram_bytes", {}).get("l1", 0))
 
     @property
     def ub_bytes(self) -> int:
-        return int(self.raw["sram_bytes"]["ub"])
+        return int(self.raw.get("sram_bytes", {}).get("ub", 0))
 
     @property
     def l0a_bank_bytes(self) -> int:
-        return int(self.raw["sram_bytes"]["l0a_bank"])
+        return int(self.raw.get("sram_bytes", {}).get("l0a_bank", 0))
 
     @property
     def l0b_bank_bytes(self) -> int:
-        return int(self.raw["sram_bytes"]["l0b_bank"])
+        return int(self.raw.get("sram_bytes", {}).get("l0b_bank", 0))
 
     @property
     def l0c_bytes(self) -> int:
-        return int(self.raw["sram_bytes"]["l0c"])
+        return int(self.raw.get("sram_bytes", {}).get("l0c", 0))
 
     @property
     def invariants(self) -> list[dict[str, str]]:
@@ -92,7 +99,7 @@ class HardwareKB:
 
     def format_prompt_constraints(self) -> str:
         lines = [
-            f"Target Ascend Architecture: {self.arch_id} ({', '.join(self.raw.get('soc_examples', []))})",
+            f"Target Architecture / Profile: {self.arch_id} ({', '.join(self.raw.get('soc_examples', []))})",
             f"Verification Status: {self.verification_status}",
         ]
         if self.sku_warning:
@@ -102,18 +109,25 @@ class HardwareKB:
                 "[EXPERIMENTAL — NOT LIVE-SILICON VERIFIED; PUBLIC-SOURCE ESTIMATE ONLY] "
                 "Do NOT treat SRAM capacities or core counts below as confirmed hardware specs."
             )
-        lines.append(
-            f"Topology: {self.aic_cores} AIC + {self.aiv_cores} AIV | "
-            f"SRAM: L1={self.l1_bytes // 1024}KB, UB={self.ub_bytes // 1024}KB, "
-            f"L0A_bank={self.l0a_bank_bytes // 1024}KB, L0B_bank={self.l0b_bank_bytes // 1024}KB, "
-            f"L0C={self.l0c_bytes // 1024}KB"
-        )
-        lines.append("Mandatory Hardware Invariants:")
+        topo = self.raw.get("topology", {})
+        sram = self.raw.get("sram_bytes", {})
+        if "aic_cores" in topo and "l1" in sram:
+            lines.append(
+                f"Topology: {self.aic_cores} AIC + {self.aiv_cores} AIV | "
+                f"SRAM: L1={self.l1_bytes // 1024}KB, UB={self.ub_bytes // 1024}KB, "
+                f"L0A_bank={self.l0a_bank_bytes // 1024}KB, L0B_bank={self.l0b_bank_bytes // 1024}KB, "
+                f"L0C={self.l0c_bytes // 1024}KB"
+            )
+        elif topo:
+            topo_str = ", ".join(f"{k}={v}" for k, v in topo.items())
+            sram_str = ", ".join(f"{k}={v}" for k, v in sram.items())
+            lines.append(f"Profile Parameters: {topo_str}" + (f" | Memory: {sram_str}" if sram_str else ""))
+        lines.append("Mandatory Hardware / Rigor Invariants:")
         for inv in self.invariants:
             lines.append(f"  - [{inv['severity'].upper()}] {inv['id']}: {inv['rule']}")
         probes = self.raw.get("measured_microprobes_us", {})
         if probes and not self.sku_warning:
-            lines.append("Verified Micro-Probe Latencies (NPUGraph P50 us):")
+            lines.append("Verified Micro-Probe Latencies (us):")
             for k, v in probes.items():
                 lines.append(f"  - {k}: {v:.2f} us")
         return "\n".join(lines)
@@ -145,7 +159,6 @@ class StaticKernelLintResult:
 
 
 def _read_bundled_kb(fname: str) -> dict[str, Any]:
-    # Prefer packaged data (works in non-editable wheel installs), fall back to repo hardware_kb/
     try:
         pkg_file = resources.files("ascend_kernel_forge").joinpath("hardware_kb_data", fname)
         if pkg_file.is_file():
@@ -318,7 +331,6 @@ def _safe_int(val: Any, default: int = 0) -> int | None:
 
 
 def _infer_block_k_from_triton_code(code: str) -> int:
-    """Inspect source code directly so passing tile_spec={} cannot bypass the UB check."""
     candidates: list[int] = []
     for pat in (
         r"BLOCK_K(?:\s*:\s*tl\.constexpr)?\s*=\s*(\d+)",
@@ -348,15 +360,16 @@ def static_lint_kernel_source(
     backend: str = "triton-ascend",
     tile_spec: dict[str, Any] | None = None,
     require_zero_scale_guard: bool = False,
+    forbid_eigh_svd: bool = False,
 ) -> StaticKernelLintResult:
-    """Pre-compile static safety gate for generated Triton-Ascend or Ascend C kernel code."""
+    """Pre-compile static safety gate across Ascend, NVIDIA GPU, and ML Training backends."""
     errors: list[str] = []
     warnings: list[str] = []
     est_ub: int | None = None
     spec = tile_spec or {}
 
     if not code or not code.strip():
-        errors.append("Generated kernel source is empty.")
+        errors.append("Generated candidate source is empty.")
         return StaticKernelLintResult(False, backend, None, errors, warnings)
 
     if backend == "triton-ascend":
@@ -364,29 +377,23 @@ def static_lint_kernel_source(
             ast.parse(code)
         except SyntaxError as exc:
             errors.append(f"Python/Triton syntax error at line {exc.lineno}: {exc.msg}")
-
         if "@triton.jit" not in code:
             errors.append("Triton-Ascend candidate must define at least one @triton.jit kernel.")
         if "tl.program_id" not in code:
             errors.append("Triton-Ascend kernel must index program blocks via tl.program_id(...).")
 
-        raw_bk = spec.get("BLOCK_K", spec.get("BK_L1"))
-        raw_bm = spec.get("BLOCK_M", spec.get("BM", 1))
-        raw_st = spec.get("num_stages", spec.get("L1B_STAGES", 1))
-        spec_bk = _safe_int(raw_bk, 0)
-        spec_bm = _safe_int(raw_bm, 1)
-        spec_st = _safe_int(raw_st, 1)
+        spec_bk = _safe_int(spec.get("BLOCK_K", spec.get("BK_L1")), 0)
+        spec_bm = _safe_int(spec.get("BLOCK_M", spec.get("BM", 1)), 1)
+        spec_st = _safe_int(spec.get("num_stages", spec.get("L1B_STAGES", 1)), 1)
         if spec_bk is None or spec_bm is None or spec_st is None:
             errors.append("Non-integer tile_spec parameter(s) provided for Triton-Ascend kernel.")
-            spec_bk = spec_bk or 0
-            spec_bm = spec_bm or 1
-            spec_st = spec_st or 1
+            spec_bk, spec_bm, spec_st = spec_bk or 0, spec_bm or 1, spec_st or 1
 
         inferred_bk = _infer_block_k_from_triton_code(code)
         block_k = max(spec_bk, inferred_bk)
         block_m = max(1, spec_bm)
         stages = max(1, spec_st)
-        if block_k > 0:
+        if block_k > 0 and kb.ub_bytes > 0:
             elem_factor = _safe_int(spec.get("ub_bytes_per_elem", 14), 14) or 14
             est_ub = block_m * block_k * elem_factor * min(stages, 2)
             usable = kb.ub_bytes - 8192
@@ -417,15 +424,62 @@ def static_lint_kernel_source(
         stride_m = re.search(r"L0_SLOT_STRIDE_BYTES\s*=\s*(\d+)", code)
         if stride_m:
             stride = int(stride_m.group(1))
-            if stride < kb.l0a_bank_bytes:
+            if kb.l0a_bank_bytes > 0 and stride < kb.l0a_bank_bytes:
                 errors.append(
                     f"L0_SLOT_STRIDE_BYTES={stride} < {kb.l0a_bank_bytes}B dual-bank spacing "
                     "(triggers error 507015 on dav-c220)."
                 )
         if "CrossCoreSetFlag<0x0" in code and "AIV" in code:
             warnings.append("Verify CrossCoreSetFlag mode: AIV->AIC in MIX requires mode <0x2>, not <0x0>.")
+
+    elif backend == "nvidia-triton":
+        try:
+            ast.parse(code)
+        except SyntaxError as exc:
+            errors.append(f"Python/Triton syntax error at line {exc.lineno}: {exc.msg}")
+        if "@triton.jit" not in code:
+            errors.append("NVIDIA Triton candidate must define at least one @triton.jit kernel.")
+        if "tl.program_id" not in code:
+            errors.append("NVIDIA Triton kernel must index grid blocks via tl.program_id(...).")
+        spec_nw = _safe_int(spec.get("num_warps", 4), 4)
+        if spec_nw is None or spec_nw <= 0 or (spec_nw & (spec_nw - 1)) != 0 or spec_nw > 32:
+            errors.append(f"Invalid NVIDIA Triton num_warps={spec.get('num_warps')} (must be power of 2 in 1..32).")
+        smem_est = _safe_int(spec.get("shared_mem_bytes", 0), 0)
+        h100_cap = int(kb.raw.get("sram_bytes", {}).get("h100_smem_per_sm", 233472))
+        if smem_est is not None and smem_est > h100_cap:
+            errors.append(f"NVIDIA shared memory {smem_est // 1024}KB exceeds H100 SM cap ({h100_cap // 1024}KB).")
+
+    elif backend == "nvidia-cuda":
+        if "__global__" not in code:
+            errors.append("NVIDIA CUDA candidate must define a `__global__` kernel.")
+        smem_est = _safe_int(spec.get("shared_mem_bytes", 0), 0)
+        h100_cap = int(kb.raw.get("sram_bytes", {}).get("h100_smem_per_sm", 233472))
+        if smem_est is not None and smem_est > h100_cap:
+            errors.append(f"NVIDIA CUDA shared memory {smem_est // 1024}KB exceeds H100 SM cap ({h100_cap // 1024}KB).")
+
+    elif backend == "pytorch-train":
+        try:
+            tree = ast.parse(code)
+        except SyntaxError as exc:
+            errors.append(f"Python syntax error at line {exc.lineno}: {exc.msg}")
+            tree = None
+        if "def optimizer_step" not in code:
+            errors.append("ML training candidate must export `def optimizer_step(params, grads, state, lr, step_idx)`.")
+        if tree is not None and forbid_eigh_svd:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    fn = node.func
+                    name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                    if name in ("eigh", "svd", "svdvals", "eig"):
+                        errors.append(
+                            f"FORBIDDEN_EIGH_SVD: AST detected disallowed `{name}()` call "
+                            "(use zero-eigh Newton-Schulz or diagonal/EMA preconditioning)."
+                        )
     else:
-        errors.append(f"Unsupported backend '{backend}'. Expected 'triton-ascend' or 'ascend-c'.")
+        errors.append(
+            f"Unsupported backend '{backend}'. Expected one of: "
+            "'triton-ascend', 'ascend-c', 'nvidia-triton', 'nvidia-cuda', 'pytorch-train'."
+        )
 
     return StaticKernelLintResult(
         ok=len(errors) == 0,

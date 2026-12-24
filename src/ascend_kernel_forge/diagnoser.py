@@ -1,4 +1,8 @@
-"""Ascend C / Triton-Ascend / bisheng / CANN Runtime & 50 MHz Cycle Timeline Diagnoser."""
+"""Multi-Backend Compiler, Runtime, Statistical & 50 MHz Cycle Timeline Diagnoser.
+
+Covers Huawei Ascend (Ascend C / Triton-Ascend / CANN / bisheng),
+NVIDIA GPU (CUDA / Triton / ptxas), and ML Training / Optimizer rigor.
+"""
 from __future__ import annotations
 
 import re
@@ -25,7 +29,7 @@ class DiagnosticReport:
     def to_prompt_feedback(self) -> str:
         if not self.findings:
             return "No hardware/compiler failure signatures detected."
-        lines = ["Automated Ascend Hardware Diagnostic Findings:"]
+        lines = ["Automated Multi-Backend Diagnostic Findings:"]
         for i, f in enumerate(self.findings, 1):
             lines.append(
                 f"{i}. [{f.severity.upper()}] {f.code}: {f.summary}\n"
@@ -36,6 +40,7 @@ class DiagnosticReport:
 
 
 _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
+    # --- Huawei Ascend dav-c220 / CANN / Triton-Ascend ---
     (
         re.compile(r"507015|L0A read/write conflict|L0B read/write conflict", re.IGNORECASE),
         DiagnosticFinding(
@@ -70,10 +75,7 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         ),
     ),
     (
-        re.compile(
-            r"OutOfResources|out of resource.*ub|vector register spill|ub size.*exceed",
-            re.IGNORECASE,
-        ),
+        re.compile(r"OutOfResources|out of resource.*ub|vector register spill|ub size.*exceed", re.IGNORECASE),
         DiagnosticFinding(
             code="TRITON_UB_OVERFLOW",
             severity="fatal",
@@ -95,20 +97,70 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
             severity="fatal",
             summary="Vector kernel Unified Buffer allocation exceeded 192 KB (dav-c220).",
             root_cause="Row/tile working buffers (FP16 + FP32 + double-buffering) exceeded 192 KB UB.",
-            recommended_patch=(
-                "Tile along K (e.g., CHUNK=1024 or 2048 elements) or reduce active FP32 scratch buffers "
-                "so total UB stays <= 184 KB."
-            ),
+            recommended_patch="Tile along K (CHUNK=1024/2048) or reduce active FP32 scratch buffers <= 184 KB.",
         ),
     ),
+    # --- NVIDIA CUDA / Triton / ptxas ---
+    (
+        re.compile(r"spill stores|spill loads|bytes stack frame|local memory spill", re.IGNORECASE),
+        DiagnosticFinding(
+            code="PTXAS_REGISTER_SPILL",
+            severity="perf",
+            summary="NVIDIA ptxas spilled registers to local memory.",
+            root_cause="Live accumulator / unrolled tile footprint exceeded per-thread register cap (255 regs/thread).",
+            recommended_patch="Reduce BLOCK_K / num_stages or use __launch_bounds__ / warp-level shuffle reductions.",
+        ),
+    ),
+    (
+        re.compile(r"out of resource:\s*shared memory|exceeds.*shared memory|cudaErrorInvalidConfiguration.*shared", re.IGNORECASE),
+        DiagnosticFinding(
+            code="CUDA_SHARED_MEM_OVERFLOW",
+            severity="fatal",
+            summary="NVIDIA kernel exceeded physical per-SM shared memory limit (164 KB A100 / 228 KB H100).",
+            root_cause="Pipeline stages * tile footprint exceeded dynamic SMEM budget.",
+            recommended_patch="Reduce num_stages or tile size and call cudaFuncSetAttribute(MaxDynamicSharedMemorySize) if needed.",
+        ),
+    ),
+    (
+        re.compile(r"illegal memory access|CUDA error:\s*an illegal|misaligned address", re.IGNORECASE),
+        DiagnosticFinding(
+            code="CUDA_ILLEGAL_MEMORY_ACCESS",
+            severity="fatal",
+            summary="NVIDIA GPU illegal or misaligned global/shared memory access.",
+            root_cause="Missing boundary mask on tail tiles, out-of-bounds block index, or unaligned vectorized load.",
+            recommended_patch="Guard all loads/stores with `mask = offs < N` and check pointer alignment before float4/int4 vectorization.",
+        ),
+    ),
+    # --- ML Training & Optimizer Rigor ---
+    (
+        re.compile(r"FORBIDDEN_EIGH_SVD", re.IGNORECASE),
+        DiagnosticFinding(
+            code="FORBIDDEN_EIGH_SVD",
+            severity="fatal",
+            summary="Candidate violated zero-eigh / zero-svd AST contract.",
+            root_cause="Candidate called linalg.eigh/svd instead of lightweight Newton-Schulz or diagonal/EMA preconditioning.",
+            recommended_patch="Remove all eigh/svd calls; use O(d) diagonal/EMA RMS preconditioning or 3-5 step Newton-Schulz.",
+        ),
+    ),
+    (
+        re.compile(r"TRAINING_LOSS_DIVERGED", re.IGNORECASE),
+        DiagnosticFinding(
+            code="TRAINING_LOSS_DIVERGED",
+            severity="fatal",
+            summary="Training/optimizer candidate diverged to NaN/Inf.",
+            root_cause="Step size amplification or unguarded denominator caused exploding updates.",
+            recommended_patch="Add eps >= 1e-8 to preconditioning denominators, clip per-step update norm, and keep effective LR bounded.",
+        ),
+    ),
+    # --- Generic Compiler / Runtime / Verification ---
     (
         re.compile(r"static_assert\s+failed", re.IGNORECASE),
         DiagnosticFinding(
             code="STATIC_ASSERT_FAILED",
             severity="fatal",
-            summary="Compile-time static_assert invariant failed inside Ascend C kernel.",
+            summary="Compile-time static_assert invariant failed.",
             root_cause="Tile dimensions or buffer bytes violated an explicit compile-time SRAM/alignment static_assert.",
-            recommended_patch="Read the failing static_assert expression in the compiler stderr tail and adjust BM/BN/BK_L1/stages accordingly.",
+            recommended_patch="Inspect the failing static_assert expression in the raw compiler stderr tail and adjust tile parameters.",
         ),
     ),
     (
@@ -116,9 +168,9 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         DiagnosticFinding(
             code="CMAKE_OR_BISHENG_BUILD_ERROR",
             severity="fatal",
-            summary="CMake or bisheng/Ascend C C++ compilation failed.",
-            root_cause="Missing header/symbol, template type mismatch, or syntax error in generated Ascend C source.",
-            recommended_patch="Inspect the exact line number and symbol in the raw compiler stderr tail and patch the C++ code cleanly.",
+            summary="CMake or C++/Ascend C compilation failed.",
+            root_cause="Missing header/symbol, template type mismatch, or syntax error in generated source.",
+            recommended_patch="Inspect the exact line number and symbol in the raw compiler stderr tail and patch cleanly.",
         ),
     ),
     (
@@ -126,12 +178,9 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         DiagnosticFinding(
             code="TRITON_COMPILATION_ERROR",
             severity="fatal",
-            summary="Triton-Ascend compiler failed to lower kernel IR to CANN/BiSheng.",
-            root_cause="Unsupported Triton op/dtype lowering or invalid constexpr shape/stride signature.",
-            recommended_patch=(
-                "Replace unsupported ops with explicit tl.load/tl.store + FP32 math, keep block sizes power-of-2 "
-                "or 16-aligned, and guard NPU-specific extension calls behind capability checks."
-            ),
+            summary="Triton compiler failed to lower kernel IR.",
+            root_cause="Unsupported Triton op/dtype lowering or invalid constexpr signature.",
+            recommended_patch="Replace unsupported ops with explicit tl.load/tl.store + FP32 math and power-of-2 block sizes.",
         ),
     ),
     (
@@ -139,9 +188,9 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         DiagnosticFinding(
             code="PYTHON_RUNTIME_TRACEBACK",
             severity="fatal",
-            summary="Python/Triton candidate raised a host-side exception during import or launch.",
-            root_cause="Syntax error, undefined identifier, wrong launch signature, or missing import in candidate module.",
-            recommended_patch="Check the traceback in the raw stderr tail and ensure the module exposes the exact harness entrypoint contract.",
+            summary="Candidate raised a host-side Python exception during import or launch.",
+            root_cause="Syntax error, undefined identifier, wrong harness entrypoint signature, or missing import.",
+            recommended_patch="Check the traceback in the raw stderr tail and match the exact harness entrypoint contract.",
         ),
     ),
     (
@@ -151,10 +200,7 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
             severity="fatal",
             summary="CANN runtime / AICore execution fault (EZ9999 / 507035 / launch failure).",
             root_cause="Out-of-bounds global memory address, misaligned pointer/stride, or illegal core grid.",
-            recommended_patch=(
-                "Verify tl.load/tl.store masks on tail tiles, enforce 16-element/32B alignment, and verify "
-                "grid dimensions respect hardware AIC/AIV core limits."
-            ),
+            recommended_patch="Verify masks on tail tiles, enforce 16-element/32B alignment, and check core grid limits.",
         ),
     ),
     (
@@ -162,12 +208,9 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         DiagnosticFinding(
             code="GROUP_LIST_STRIDE_MISMATCH",
             severity="correctness",
-            summary="MoE group_list boundary or sentinel indexing mismatch (stride-2 / empty group).",
+            summary="MoE group_list boundary or sentinel indexing mismatch.",
             root_cause="Kernel assumed contiguous stride-1 group offsets instead of honoring stride/sentinel pairs.",
-            recommended_patch=(
-                "Index group_list with explicit stride parameter and write sentinel/zero-token rows cleanly "
-                "without skipping empty groups."
-            ),
+            recommended_patch="Index group_list with explicit stride parameter and handle empty groups cleanly.",
         ),
     ),
     (
@@ -179,11 +222,8 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
             code="QUANT_SCALE_OR_BITEXACT_FAIL",
             severity="correctness",
             summary="Dynamic quantization produced zero-scale NaN/Inf or excessive q_diff (> 1 LSB) vs reference.",
-            root_cause="All-zero activation row divided by 0.0, missing scale store, or quantization math diverged from FP32 spec.",
-            recommended_patch=(
-                "Set scale = row_max / 127.0 and inv_scale = tl.where(row_max > 0.0, 127.0 / row_max, 0.0), "
-                "store per-row scale to scale_ptr, and compute absmax/rounding in FP32."
-            ),
+            root_cause="All-zero activation row divided by 0.0, missing scale store, or quantization rounding diverged.",
+            recommended_patch="Use inv_scale = tl.where(row_max > 0.0, 127.0 / row_max, 0.0), store per-row scale, and round in FP32.",
         ),
     ),
     (
@@ -191,9 +231,9 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         DiagnosticFinding(
             code="NUMERIC_ACCURACY_MISMATCH",
             severity="correctness",
-            summary="Candidate output exceeded numeric accuracy tolerance vs PyTorch reference.",
-            root_cause="Indexing bug (e.g., missing tl.program_id row stride), wrong mask, or precision loss in FP16 accumulation.",
-            recommended_patch="Verify row/col pointer math with tl.program_id(0), accumulate reductions in FP32, and check boundary masks.",
+            summary="Candidate output exceeded numeric accuracy tolerance vs reference.",
+            root_cause="Indexing bug (e.g., missing tl.program_id row stride), wrong mask, or FP16 accumulation drift.",
+            recommended_patch="Verify row/col pointer math with tl.program_id(0), accumulate reductions in FP32, and check masks.",
         ),
     ),
     (
@@ -201,17 +241,9 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         DiagnosticFinding(
             code="KERNEL_HANG_OR_TIMEOUT",
             severity="fatal",
-            summary="Kernel hung or hit execution timeout.",
-            root_cause=(
-                "Common causes on dav-c220: (1) calling zero-arg SyncAll<true>() inside KERNEL_TYPE_AIV_ONLY; "
-                "(2) mismatched CrossCoreSetFlag<0x0> instead of <0x2> across AIV->AIC; "
-                "(3) idle AIC cores returning early before consuming flags/CrossCoreWaitFlag; "
-                "(4) unbalanced SetFlag/WaitFlag pairs."
-            ),
-            recommended_patch=(
-                "Never call SyncAll<true>() in AIV_ONLY; use mode <0x2> for AIV->AIC CrossCoreSetFlag in MIX; "
-                "ensure all 20 AIC cores always execute flag wait/clear before my_n_total == 0 early return."
-            ),
+            summary="Kernel or run hung / hit execution timeout.",
+            root_cause="Barrier deadlock, SyncAll<true>() in AIV_ONLY, unconsumed PDL flag, or infinite loop.",
+            recommended_patch="Never call SyncAll<true>() in AIV_ONLY; ensure idle cores clear flags before early return.",
         ),
     ),
     (
@@ -219,31 +251,19 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         DiagnosticFinding(
             code="STALE_PDL_FLAGS",
             severity="correctness",
-            summary="Zero-epoch PDL flags or aiv_done slots remained non-zero after kernel completion.",
-            root_cause=(
-                "Either an idle AIC core (N < 320) skipped poll_and_clear_flag, or host verification summed "
-                "uninitialized cacheline padding ints instead of strided flags[::16]."
-            ),
-            recommended_patch=(
-                "Execute poll_and_clear_flag unconditionally on all 20 AIC cores before checking my_n_total == 0, "
-                "and verify flags[::16].sum() == 0."
-            ),
+            summary="Zero-epoch PDL flags remained non-zero after kernel completion.",
+            root_cause="Idle AIC core (N < 320) skipped poll_and_clear_flag or host summed padding ints.",
+            recommended_patch="Run poll_and_clear_flag unconditionally on all 20 AIC cores before my_n_total == 0 return.",
         ),
     ),
     (
-        re.compile(r"(?:err|output|scale|val)\s*=\s*nan\b|MISMATCH[^\n]*\bnan\b|contains\s+nan\b", re.IGNORECASE),
+        re.compile(r"(?:err|output|scale|val|val_loss)\s*=\s*nan\b|MISMATCH[^\n]*\bnan\b|contains\s+nan\b", re.IGNORECASE),
         DiagnosticFinding(
             code="CROSS_STREAM_NAN_OR_UNSYNCED_INIT",
             severity="correctness",
-            summary="NaN observed in kernel output.",
-            root_cause=(
-                "Often caused by launching a custom stream kernel before torch.npu.synchronize() completes "
-                "default-stream random tensor initialization, division by zero on all-zero rows, or missing MTE3_S fence."
-            ),
-            recommended_patch=(
-                "Call torch.npu.synchronize() after allocating/initializing inputs before custom-stream launch, "
-                "guard division by zero in FP32, and insert SetFlag/WaitFlag<MTE3_S> before SyncAll<true>()."
-            ),
+            summary="NaN observed in candidate output.",
+            root_cause="Division by zero, unsynced stream init, or diverging update.",
+            recommended_patch="Sync device after init, guard zero denominators in FP32, and add MTE3_S fence before SyncAll.",
         ),
     ),
     (
@@ -252,10 +272,8 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
             code="MULTI_KERNEL_PER_TU_WARNING",
             severity="perf",
             summary="bisheng warned about multiple __global__ kernels in one translation unit.",
-            root_cause="Multiple kernels share a single .cpp file (safe if same KERNEL_TASK_TYPE, dangerous if mixed).",
-            recommended_patch=(
-                "Ensure every .cpp file uses strictly one KERNEL_TASK_TYPE (separate AIV_ONLY, AIC_ONLY, MIX files)."
-            ),
+            root_cause="Multiple kernels share a single .cpp file.",
+            recommended_patch="Keep strictly one KERNEL_TASK_TYPE per .cpp file.",
         ),
     ),
     (
@@ -264,18 +282,15 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
             code="ASCENDC_API_MISMATCH",
             severity="fatal",
             summary="Ascend C intrinsic signature mismatch or disallowed call inside non-MIX TU.",
-            root_cause="MIX-only intrinsics instantiated inside AIV_ONLY/AIC_ONLY TU or unsupported template arg.",
-            recommended_patch=(
-                "Guard MIX-only CrossCoreSetFlag/CrossCoreWaitFlag/SyncAll<true> behind `if constexpr` template flags "
-                "so they are discarded in AIV_ONLY/AIC_ONLY translation units."
-            ),
+            root_cause="MIX-only intrinsics instantiated inside AIV_ONLY/AIC_ONLY TU.",
+            recommended_patch="Guard MIX-only intrinsics behind `if constexpr` template flags.",
         ),
     ),
 ]
 
 
 def diagnose_failure(log_text: str) -> DiagnosticReport:
-    """Analyze compiler, CANN runtime, Triton-Ascend, or verifier failure output into structured patch guidance."""
+    """Analyze compiler, runtime, or statistical failure output into structured patch guidance."""
     findings: list[DiagnosticFinding] = []
     seen_codes: set[str] = set()
     for pattern, template in _ERROR_RULES:
@@ -306,9 +321,7 @@ def diagnose_timeline(
                     f"({aiv_standalone_us:.2f} -> {aiv_in_pdl_us:.2f} us)."
                 ),
                 root_cause="20 AIC cores polling gm_dcci too aggressively or serial AIV gm_dcci saturating L2 directory.",
-                recommended_patch=(
-                    "Use 1-shot MTE2/MTE3 flag bursts on AIV (zero gm_dcci) and add ~64-iter scalar backoff on AIC."
-                ),
+                recommended_patch="Use 1-shot MTE2/MTE3 flag bursts on AIV (zero gm_dcci) and ~64-iter scalar backoff on AIC.",
             )
         )
     if handoff_us > 1.5:

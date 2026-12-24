@@ -1,0 +1,45 @@
+{
+  "arch_id": "ml-training-rigor",
+  "verification_status": "LIVE_SILICON_VERIFIED",
+  "soc_examples": ["A100_SXM4_40GB_128_RUNS", "H100_80GB_16_SEED_TRACK3"],
+  "verified_on": {
+    "source": "Distilled from DualPolarMuon (128 A100 runs + 56/56 AST zero-eigh tests) and KellerJordan/modded-nanogpt Track 3 PR #429 (2,275 steps, n=16 independent H100 seeds, p=0.00374)",
+    "live_silicon_verified": true,
+    "date": "2026-12-23"
+  },
+  "topology": {
+    "min_independent_seeds": 4,
+    "recommended_seeds": 8,
+    "significance_alpha": 0.05,
+    "max_wallclock_overhead_ratio": 1.35
+  },
+  "sram_bytes": {},
+  "measured_microprobes_us": {},
+  "hard_invariants": [
+    {
+      "id": "ML_MULTI_SEED_SIGNIFICANCE",
+      "severity": "fatal",
+      "rule": "Never accept a single-seed lucky improvement. Every training/optimizer mutation MUST be evaluated across >= 4 independent seeds and achieve one-sided statistical significance (p < 0.05) over a tuned baseline."
+    },
+    {
+      "id": "ML_ZERO_EIGH_ZERO_SVD_AST",
+      "severity": "fatal",
+      "rule": "For fast orthogonal/polar preconditioning specs (forbid_eigh_svd=True), Python AST verification MUST confirm zero calls to linalg.eigh or linalg.svd (use Newton-Schulz or diagonal/EMA preconditioning instead)."
+    },
+    {
+      "id": "ML_EQUAL_WALLCLOCK_PARITY",
+      "severity": "perf_critical",
+      "rule": "Report wall-clock overhead ratio alongside step-matched validation loss; reject mutations that disguise 2x slower wall-clock steps as 'fewer steps'."
+    },
+    {
+      "id": "ML_TUNED_BASELINE_NO_STRAWMAN",
+      "severity": "correctness",
+      "rule": "Always compare against a properly tuned baseline (e.g., decoupled lm_head learning rate / tuned LR schedule), never against an intentionally crippled equal-LR strawman."
+    },
+    {
+      "id": "ML_NO_VAL_LEAKAGE_OR_RNG_HACK",
+      "severity": "fatal",
+      "rule": "Candidate optimizer/recipe code must NEVER read validation targets, tamper with global RNG seeds during evaluation, or return hardcoded metrics."
+    }
+  ]
+}

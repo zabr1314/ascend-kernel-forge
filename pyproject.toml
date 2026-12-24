@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ascend-kernel-forge"
-version = "0.2.0"
-description = "Air-gapped hardware-in-the-loop Ascend C / Triton-Ascend kernel synthesis, silicon knowledge base, error diagnoser, immutable harnesses, and anti-cheat verifier for Huawei Ascend NPUs."
+version = "0.3.0"
+description = "KernelForge: Air-gapped, anti-cheat multi-backend AI-for-Systems evolution engine across Huawei Ascend NPUs, NVIDIA GPUs, and PyTorch ML training recipes."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 authors = [{ name = "Yulin Hong", email = "2126419009@qq.com" }]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "numpy>=1.24"]
 
 [project.scripts]
 akf = "ascend_kernel_forge.cli:main"
