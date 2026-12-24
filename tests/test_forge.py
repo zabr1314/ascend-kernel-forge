@@ -487,3 +487,60 @@ def test_docker_hardening_ascend_c_and_cli_demo_smoke(tmp_path: pathlib.Path):
     repo_root = pathlib.Path(__file__).resolve().parents[1]
     proc = subprocess.run([sys.executable, str(repo_root / "scripts" / "demo_closed_loop.py"), "--offline-demo", "--output-dir", str(tmp_path / "demo_out")], capture_output=True, text=True, check=False)
     assert proc.returncode == 0 and "BLOCKED" in proc.stdout and "TRITON_UB_OVERFLOW" in proc.stdout
+
+
+def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+
+    # 1. Root AGENTS.md & README 30-Second Proof Ledger
+    agents_md = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+    assert "The Bitter Lesson" in agents_md and "Silicon Judge" in agents_md
+
+    readme = (repo_root / "README.md").read_text(encoding="utf-8")
+    for required_proof in (
+        "30-Second Independent Verification Ledger",
+        "zabr1314/gpumode-ai-kernels",
+        "KellerJordan/modded-nanogpt/pull/429",
+        "zabr1314/DualPolarMuon",
+        "flagos-ai/FlagGems-sglang/pull/514",
+        "flagos-ai/FlagGems/pull/12946",
+        "vllm-project/vllm-ascend/issues/27461#issuecomment-8023164679",
+        "vllm-project/vllm-ascend/issues/27461#issuecomment-8028798832",
+        "gitcode.com/cann/catlass/pull/2481",
+        "gitcode.com/cann/ops-transformer/pull/20573",
+    ):
+        assert required_proof in readme, f"Missing proof link in README.md: {required_proof}"
+
+    # 2. 5-Role Multi-Agent Playbook
+    assert (repo_root / "playbook" / "README.md").exists()
+    for role_file in (
+        "01_scout.md",
+        "02_solver.md",
+        "03_red_team_critic.md",
+        "04_silicon_judge.md",
+        "05_hq_orchestrator.md",
+    ):
+        role_path = repo_root / "playbook" / "roles" / role_file
+        assert role_path.exists(), f"Missing role playbook: {role_file}"
+        assert len(role_path.read_text(encoding="utf-8")) > 400
+
+    # 3. 4 Drop-In Hardware SKILL.md Packs (tool-agnostic YAML frontmatter)
+    for skill_name in (
+        "ascend-dav-c220",
+        "metax-c550-maca",
+        "nvidia-gpu-mode",
+        "ascend-s10-ascendc",
+    ):
+        skill_path = repo_root / "skills" / skill_name / "SKILL.md"
+        assert skill_path.exists(), f"Missing skill pack: {skill_name}"
+        text = skill_path.read_text(encoding="utf-8")
+        assert text.startswith("---\n") and f"name: {skill_name}" in text and "description:" in text
+
+    # 4. 4 Live Evolution Case Studies — each MUST contain Human Decisions
+    case_files = sorted((repo_root / "case_studies").glob("*.md"))
+    assert len(case_files) == 4
+    for cf in case_files:
+        text = cf.read_text(encoding="utf-8")
+        assert "Human Decisions" in text, f"Missing Human Decisions section in {cf.name}"
+        assert "人类决策笔记" in text, f"Missing bilingual Human Decisions header in {cf.name}"
+

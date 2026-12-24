@@ -1,66 +1,99 @@
-# KernelForge (`ascend-kernel-forge` v0.4)
+# KernelForge (`ascend-kernel-forge` v0.5.0)
 
-**Air-Gapped, Anti-Cheat Multi-Backend AI-for-Systems Evolution Engine across Huawei Ascend NPUs, MetaX GPUs, NVIDIA GPUs, and PyTorch ML Training Recipes.**
+**The Bitter-Lesson Multi-Agent Playbook, Drop-In Hardware `SKILL.md` Packs, Live Evolution Case Studies & Thin Unhackable Verifier across NVIDIA GPUs, Huawei Ascend NPUs, MetaX GPUs, and LLM Pretraining.**
 
-Generic LLM coding agents fail on bare-metal kernels and ML research optimization for three reasons:
-1. **Reward Hacking** — when agents write their own timing/eval scripts, they cache outputs across reused pointers, time L2-hot buffers, cherry-pick single lucky random seeds, or hide 2× wall-clock regressions behind fewer steps.
-2. **Missing Bare-Metal & Statistical Invariants** — they violate Ascend 910B4's 512 KB L1 / 32 KB dual-bank L0 (`error 507015`) / 192 KB UB caps, MetaX C550's strict **64 KB per-AP shared-memory limit** (`D=256`: `73,728 > 65,536`) & `input_precision="ieee"` MMA traps, NVIDIA SMEM/register-spill/TDP-drift rules, or zero-`eigh` / multi-seed `p < 0.05` training standards.
-3. **Intranet Air-Gap Requirements** — domestic chip vendors and enterprise AI R&D labs prohibit sending kernel source code to overseas closed cloud APIs.
-
-**KernelForge (`akf`)** distills the exact multi-agent red/blue review + immutable anti-cheat verification harness validated across **four objective-benchmark battlefields** — **NVIDIA GPU MODE (Peak 16/32 `#1`)**, **Huawei Ascend 910B4 (4 production Transformer chains + 8 Ascend PRs)**, **MetaX C550 64GB (`FlagGems-sglang#514`: `20.22×` / `10.27×` ABBA)**, and **LLM Pretraining (`modded-nanogpt#429` 2,275 steps & `DualPolarMuon` 128 A100 runs)** — into one unified, air-gapped plugin architecture.
+> **Core Belief (*The Bitter Lesson*):** Don't cage frontier or open-source coding models inside 10,000 lines of brittle search heuristics. Keep orchestration razor-thin so **AI can freely unleash AI** — and lock down **ONLY** two things:
+> 1. **1-page, bare-metal-verified hardware `SKILL.md` memory packs** + a **5-role adversarial multi-agent protocol** (`AGENTS.md` + `playbook/`) that works out-of-the-box in **Claude Code, Cursor, Codex, Antigravity**, or local **Ollama/vLLM/SGLang** with zero CLI lock-in;
+> 2. **A few-hundred-line immutable, agent-uneditable Silicon Judge** (`src/ascend_kernel_forge/harnesses/`) that ruthlessly kills reward hacking (L2-Cold `>320 MB` / `>128 MB`, interleaved ABBA timing, 50× mutated reused-pointer replays, edge torture suites, and multi-seed `p < 0.05` statistics).
 
 ---
 
-## Unified 4-Plugin Architecture (`akf plugins`)
+## 30-Second Independent Verification Ledger（30 秒可独立核验战绩表）
+
+Every claim below links directly to third-party public repositories, upstream PRs, maintainer comments, or verbatim live-silicon logs in this repository (status clearly separated — open PRs are never mislabeled as merged):
+
+| Domain / Silicon | Verified Objective Milestone | Direct Third-Party Proof Links |
+|---|---|---|
+| **NVIDIA GPUs** (`H100 / A100 / L4 / B200`) | **GPU MODE Peak 16/32 Global `#1` (50.0%)** (verified 2026-12-20): H100 `conv2d_v3` `#1` (`4,374.155 µs`, `-31.3%`), A100 `histogram_v3` `#1` (`15.811 µs`), L4 `6/8 #1` & `8/8` Top-2, non-B200 `22/24` Top-3 | [`zabr1314/gpumode-ai-kernels`](https://github.com/zabr1314/gpumode-ai-kernels) |
+| **LLM Pretraining** (`H100 / A100`) | **Modded-NanoGPT Track 3 `2,275` steps** (`n=16` H100 seeds, `val_ema=3.2789 < 3.28`, `p=0.00374`, `-15.43%` vs `#46`); **DualPolarMuon** (128 A100 runs, 56/56 zero-`eigh`/`svd` tests, `1.334B MoE -5.15 PPL`) | [`modded-nanogpt#429`](https://github.com/KellerJordan/modded-nanogpt/pull/429) · [`zabr1314/DualPolarMuon`](https://github.com/zabr1314/DualPolarMuon) |
+| **MetaX C550 64GB** (`MXMACA` Triton) | **`extend_attention` GQA-packed kernel**: fixed `D=256` 64 KB SMEM crash (`73728 > 65536`), **21/21 pass**, **`20.22×`** official 7-case geomean & **`10.27×`** independent ABBA geomean (27 min / ¥2.7) | [`FlagGems-sglang#514`](https://github.com/flagos-ai/FlagGems-sglang/pull/514) · [Case Study 01](case_studies/01_metax_c550_extend_attention_20x.md) |
+| **Huawei Ascend 910B4** (`vllm-ascend` RFC `#27461`) | **2 direct maintainer acknowledgments by `@Hao-Yuan-He`**; **4 PRs added to official RFC `#27461` tracker** (`#27900`, `#28168` `22/22 1.07×–1.88×`, `#28215` 1→4 FLA bug sweep, `#28226`), plus `#27982` (`3.39×`) & `#27983` (`1.77×–3.40×`) | [Maintainer Reply 1](https://github.com/vllm-project/vllm-ascend/issues/27461#issuecomment-8023164679) · [Maintainer Reply 2](https://github.com/vllm-project/vllm-ascend/issues/27461#issuecomment-8028798832) · [`#28215`](https://github.com/vllm-project/vllm-ascend/pull/28215) · [`#28168`](https://github.com/vllm-project/vllm-ascend/pull/28168) · [Case Study 03](case_studies/03_vllm_ascend_28215_one_to_four_bug_sweep.md) |
+| **Huawei Ascend 910B4** (`FlagGems` & `SGLang`) | `FlagGems` `vector_norm`: **150/150 zero regression, up to `4.12×`**, beats native `torch_npu` **`1.57×`** (CLA green); `SGLang` `l2norm_fwd`: **7/7 up to `2.00×`** | [`FlagGems#12946`](https://github.com/flagos-ai/FlagGems/pull/12946) · [`sglang#61170`](https://github.com/sgl-project/sglang/pull/61170) · [Case Study 02](case_studies/02_ascend_flaggems_vector_norm_4x.md) |
+| **Huawei CANN Official Repos** (GitCode) | `cann/catlass` Fixes `#1610` (**18/18 CI green**); `cann/ops-transformer` (**47/47 CI green**) | [`cann/catlass#2481`](https://gitcode.com/cann/catlass/pull/2481) · [`cann/ops-transformer#20573`](https://gitcode.com/cann/ops-transformer/pull/20573) |
+| **Huawei Ascend 910B4 Bare-Metal + S10** | 4 live Ascend C Transformer chains (Dual-Stream PDL sweeps native `MIX` `75/75`; W8A8 beats official fused op `15/17`) + **S10 Contest (`cannjudge.cn`) rapid climb from 0 to `#106`** (Team `放弃幻想，突破封锁`) | [`kernels/`](kernels/) · [`ascend-pdl-rmsnorm-linear`](https://github.com/zabr1314/ascend-pdl-rmsnorm-linear) · [`RFC#27200`](https://github.com/vllm-project/vllm-ascend/issues/27200#issuecomment-8018385987) · [Case Study 04](case_studies/04_ascend_910b4_dual_stream_pdl_and_s10.md) |
+
+---
+
+## Use It in 2 Minutes — Zero CLI Lock-In (Works in Claude Code / Cursor / Codex / Antigravity)
+
+You do **NOT** need to install a heavy framework to adopt this workflow. Start directly with the three core assets in this repo:
+
+### 1. Drop-In 1-Page Hardware Memory Packs (`skills/`)
+Copy any `SKILL.md` into your agent's skills/rules directory (`.claude/skills/`, `.cursor/rules/`, `.agents/skills/`, or system prompt):
+
+- **[`skills/ascend-dav-c220/SKILL.md`](skills/ascend-dav-c220/SKILL.md)** — Huawei Ascend 910B4 (`dav-c220`): 512 KB L1, 32 KB L0 dual-bank (`error 507015`), 192 KB UB, `50 MHz` micro-probe `MIX` vs Dual-Stream PDL law, Zero-DCCI coherence rule, `FRACTAL_NZ` anti-cheat.
+- **[`skills/metax-c550-maca/SKILL.md`](skills/metax-c550-maca/SKILL.md)** — MetaX C550 64GB (`MXMACA` Triton): strict 64 KB per-AP SMEM wall, `D=256` `32×16×2` fix, banning `input_precision="ieee"`, GQA packing, negative `kv_indices` & ABBA rules.
+- **[`skills/nvidia-gpu-mode/SKILL.md`](skills/nvidia-gpu-mode/SKILL.md)** — NVIDIA `A100 / H100 / L4 / B200`: register spill & SMEM ceilings, `>128 MB` L2 flush, interleaved TDP-drift cancellation, 50× pointer-reuse anti-cheat.
+- **[`skills/ascend-s10-ascendc/SKILL.md`](skills/ascend-s10-ascendc/SKILL.md)** — Ascend C S10 Contest & bare-metal UB/Tile/Queue vectorization checklist that powered our 0 → `#106` climb.
+
+### 2. Battle-Tested 5-Role Adversarial Protocol (`AGENTS.md` + `playbook/`)
+Read **[`AGENTS.md`](AGENTS.md)** and **[`playbook/README.md`](playbook/README.md)** for the full copy-paste role prompts and handoff contracts:
+
+| Role | What It Does | Spec & Prompt |
+|---|---|---|
+| **1. Scout** | Mines upstream RFCs/issues; turns 1 confirmed bug into a full-repo `1 → N` sibling sweep | [`playbook/roles/01_scout.md`](playbook/roles/01_scout.md) |
+| **2. Solver** | Runs parallel algorithmic & tiling branches freely (*Bitter Lesson*) with `skills/*/SKILL.md` | [`playbook/roles/02_solver.md`](playbook/roles/02_solver.md) |
+| **3. Red-Team Critic** | Separate-context auditor with **VETO power** against reward hacking, NaN, SMEM spills & CI breaks | [`playbook/roles/03_red_team_critic.md`](playbook/roles/03_red_team_critic.md) |
+| **4. Silicon Judge** | Immutable harness returning only cold Pass/Fail, real speedups, and raw compiler/runtime stderr | [`playbook/roles/04_silicon_judge.md`](playbook/roles/04_silicon_judge.md) |
+| **5. HQ Orchestrator** | Enforces per-repo PR rate limits, cross-chip parallelism, ROI stop-loss & human decision gates | [`playbook/roles/05_hq_orchestrator.md`](playbook/roles/05_hq_orchestrator.md) |
+
+### 3. Live Evolution Case Studies with Human Decisions (`case_studies/`)
+Every case study documents the real **"Crash → Red-Team Catch → Live Silicon Breakthrough"** trajectory plus a dedicated **《Human Decisions / 人类决策笔记》** section:
+
+1. **[Case Study 01 — MetaX C550 `extend_attention`](case_studies/01_metax_c550_extend_attention_20x.md)**: `D=256` 64 KB SMEM crash (`73728 > 65536`) → refusing the lazy `num_stages=1` shortcut → `20.22×` official / `10.27×` independent ABBA in 27 min (¥2.7).
+2. **[Case Study 02 — Ascend 910B4 `FlagGems` `vector_norm`](case_studies/02_ascend_flaggems_vector_norm_4x.md)**: Eliminating host FP32 copies, `BLOCK_MID_SUB=1`, and `coreDim > 65535` → catching small-shape split-`N` regressions → **150/150 zero regression, up to `4.12×`** (beating native `torch_npu` `1.57×`).
+3. **[Case Study 03 — `vllm-ascend#28215` `1 → 4` Sibling Bug Sweep](case_studies/03_vllm_ascend_28215_one_to_four_bug_sweep.md)**: Turning RFC `#27461 §3` single-file bug into a 4-kernel fix with live 910B4 repro & PR rate-limiting discipline (twice endorsed by `@Hao-Yuan-He`).
+4. **[Case Study 04 — Ascend 910B4 Dual-Stream PDL & S10 `#106`](case_studies/04_ascend_910b4_dual_stream_pdl_and_s10.md)**: Solving `error 507015`, L2 DCCI coherence storms, and `50 MHz` micro-probes exposing native `MIX` `+4.6–7.5 µs` launch tax — plus fair `FRACTAL_NZ` / L2-Cold benchmarking & honest disclosure of losing shapes.
+
+---
+
+## Thin Unhackable Verifier & Optional Air-Gapped CLI (`akf` v0.5.0)
+
+For enterprise / domestic chip teams needing automated **intranet air-gapped** closed-loop runs (zero overseas cloud APIs — connects directly to **Ollama / vLLM / SGLang** serving **DeepSeek-R1 / Qwen3-Coder** with `airgap_strict=True`), this repo also ships the lightweight Python package `akf`:
 
 ```text
-                       KernelForge Core (Hardware-Agnostic)
-  ┌────────────────────────────────────────────────────────────────────────┐
-  │ 1. Silicon / Rigor KB Injection (dav-c220 · metax · nvidia · ml-train) │
-  │ 2. Air-Gapped LLM Client (Ollama / vLLM / SGLang -> DeepSeek / Qwen3)  │
-  │    - airgap_strict=True: blocks public hosts, HTTP_PROXY & 3xx redirs  │
-  │    - Native `reasoning_content` & `<think>` stripping                  │
-  │ 3. AST Static Gate + Multi-Agent Red-Team Anti-Cheat Critic            │
-  │ 4. Immutable Framework-Owned Harness (`akf_immutable_harness_v1` JSON) │
-  │ 5. Diagnoser + Raw Log Tail + Best-Code Lineage -> `trajectory.jsonl`  │
-  └───────────────────────────────┬────────────────────────────────────────┘
-                                  │ BackendPlugin Registry
-       ┌──────────────────┬───────┴──────────┬──────────────────┐
-       ▼                  ▼                  ▼                  ▼
- [Plugin: ascend]   [Plugin: metax]    [Plugin: nvidia]   [Plugin: ml_training]
- Huawei Ascend NPU  MetaX C500/C550    NVIDIA A100/H100/  PyTorch/NumPy
- Triton & Ascend C  MXMACA Triton      L4/B200 CUDA/Trit  Optimizers
- 512KB L1 / 32KB L0 64KB SMEM cap,     >128MB L2 flush,   8-seed paired t-test
- 192KB UB / NZ      GQA pack, ABBA     interleaved TDP    zero-eigh AST (LIVE!)
+  skills/*/SKILL.md + hardware_kb/*.json  ──▶  Local Open-Source LLM (Ollama / vLLM / SGLang)
+                                                      │   (airgap_strict=True: blocks public hosts,
+                                                      ▼    HTTP_PROXY & 3xx redirects; strips <think>)
+                                           AST Static Gate + Red-Team Critic (VETO)
+                                                      │
+                                                      ▼
+                                       Immutable Silicon Judge (`harnesses/*.py`)
+                                    [ascend · metax · nvidia · ml_training (LIVE!)]
+                                                      │
+                                                      ▼
+                                  Raw Stderr + Diagnoser + `trajectory.jsonl` Loop
 ```
 
----
-
-## Honest Provenance & Verification Scope
+### Honest Provenance & Verification Scope
 
 | Component / Plugin | Verification Status | Exact Provenance |
 |---|---|---|
-| **Ascend 910B4 Production Kernels (`kernels/`)** | **Live Ascend 910B4 Verified** | 4 hand-engineered + multi-AI-assisted Transformer chains benchmarked on live **Huawei Ascend 910B4** (`CANN 9.2.1`, `torch_npu 2.9.0`, `NPUGraph` P50) + upstream PRs (`vllm-ascend`, `sglang`, `FlagGems#12946`, `cann/catlass#2481`). |
-| **`metax` Plugin (`hardware_kb/metax_c550.json`)** | **Live MetaX C550 64GB Verified** | Distilled from live **MetaX C550 64GB** PR [`flagos-ai/FlagGems-sglang#514`](https://github.com/flagos-ai/FlagGems-sglang/pull/514) (21/21 tests passing, fixes `D=256` 64 KB SMEM crash, `20.22×` official 7-case geomean, `10.27×` independent ABBA geomean). |
-| **`nvidia` Plugin (`hardware_kb/nvidia_hopper_ampere.json`)** | **Live GPU MODE Verified** | Distilled from [`zabr1314/gpumode-ai-kernels`](https://github.com/zabr1314/gpumode-ai-kernels) (Peak 16/32 Global `#1`, H100 `conv2d_v3` `#1`, A100 `histogram_v3` `#1`, L4 `6/8` `#1`). |
-| **`ml_training` Plugin (`ml_training_harness.py`)** | **Live Multi-Seed Executable Today** | Distilled from [`zabr1314/DualPolarMuon`](https://github.com/zabr1314/DualPolarMuon) (128 A100 runs) & [`modded-nanogpt#429`](https://github.com/KellerJordan/modded-nanogpt/pull/429) (`2,275` steps, `n=16` H100 seeds). Runs **real, un-mocked 8-seed optimization** on any machine today (`-96.82%` val loss, `p < 0.00001`, `1.06×` wall-clock). |
-| **Autonomous Engine (`akf evolve`)** | **Immutable Harnesses + Local HTTP Loop CI-Verified** | Full closed loop (`airgap_strict` HTTP + Red-Team Critic + AST lint + immutable harnesses + `trajectory.jsonl`) verified in `pytest` (`11/11` passing). First live 910B4 + local Ollama/vLLM one-take capture queued for next idle 910B4 slot. |
+| **Ascend 910B4 Production Kernels (`kernels/`)** | **Live Ascend 910B4 Verified** | 4 Transformer chains benchmarked on live **Huawei Ascend 910B4** (`CANN 9.2.1`, `torch_npu 2.9.0`, `NPUGraph` P50) against `aclnnOut`, `FRACTAL_NZ`, and `npu_add_rms_norm_dynamic_quant`. |
+| **`metax` Skill & Plugin (`metax_c550.json`)** | **Live MetaX C550 64GB Verified** | Distilled from live **MetaX C550 64GB** PR [`FlagGems-sglang#514`](https://github.com/flagos-ai/FlagGems-sglang/pull/514) (21/21 pass, `20.22×` official / `10.27×` independent ABBA). |
+| **`nvidia` Skill & Plugin (`nvidia_hopper_ampere.json`)** | **Live GPU MODE Verified** | Distilled from [`zabr1314/gpumode-ai-kernels`](https://github.com/zabr1314/gpumode-ai-kernels) (Peak 16/32 Global `#1`). |
+| **`ml_training` Plugin (`ml_training_harness.py`)** | **Live Multi-Seed Executable Today** | Distilled from [`DualPolarMuon`](https://github.com/zabr1314/DualPolarMuon) & [`modded-nanogpt#429`](https://github.com/KellerJordan/modded-nanogpt/pull/429). Runs **real, un-mocked 8-seed optimization** on any machine today (`-96.82%` val loss, `p < 0.00001`, `1.06×` wall-clock). |
+| **Autonomous CLI (`akf evolve`)** | **Immutable Harnesses + Local HTTP Loop CI-Verified** | Full closed loop (`airgap_strict` HTTP + Red-Team Critic + AST lint + immutable harnesses + `trajectory.jsonl`) verified in `pytest` (`12/12` passing). Live 910B4 + local Ollama/vLLM one-take capture queued for next idle 910B4 slot. |
 | **`hardware_kb/arch35_ascend950.json`** | **Experimental (Public Source Only)** | **NOT verified on live Ascend 950 silicon** and NOT derived from NDA docs. Provisional estimates from public upstream `vllm-ascend` source (`Dockerfile.a5` / `op_kernel/arch35/`). |
 
----
+### Live Ascend 910B4 Production Operator Summary (`kernels/`)
 
-## Live Ascend 910B4 Production Operator Results (`kernels/`)
+1. **Full W8A8 Transformer MLP Block ([`kernels/w8a8_transformer_mlp/`](kernels/w8a8_transformer_mlp/))**: Standalone `Add+RMSNorm+DynamicQuant` beats official fused `npu_add_rms_norm_dynamic_quant` **15/17 (`1.05×–1.17×`)**; full W8A8 MLP beats `StockFusMLP` **13/15 L2-Hot (up to `1.15×`)** and **11/15 L2-Cold >320 MB (up to `1.11×`; disclosed small losses at large-`M` `5120`)**.
+2. **W8A8 `SwiGLU + Dynamic INT8 Quant + FRACTAL_NZ QuantMatmul` ([`kernels/w8a8_swiglu_quant/`](kernels/w8a8_swiglu_quant/))**: Standalone Ascend C **15/16 (`1.29×–2.01×`)**; E2E **20/20 clean sweep** (L2-Hot `1.07×–1.31×`, L2-Cold `1.05×–1.22×`); Triton `swiglu_quant` ([`vllm-ascend#28168`](https://github.com/vllm-project/vllm-ascend/pull/28168)) **22/22 (`1.07×–1.88×`)**.
+3. **FP16 `SwiGLU + DownProj` ([`kernels/swiglu_downproj/`](kernels/swiglu_downproj/))**: 3-generation live 910B4 iteration — L2-Hot **18/18** (`1.255×` geomean, peak `1.44×`), L2-Cold **16/18** vs `aclnnOut`, **36/36** vs native `MIX`.
+4. **FP16 `RMSNorm + Linear` ([`kernels/rmsnorm_linear/`](kernels/rmsnorm_linear/) & [`ascend-pdl-rmsnorm-linear`](https://github.com/zabr1314/ascend-pdl-rmsnorm-linear))**: **18/18 L2-Cold** vs both `aclnnOut` (`1.060×`) & `FRACTAL_NZ aclnnNZ` (`1.038×`); **39/39** vs native `MIX`.
 
-All benchmarks below were measured on live **Ascend 910B4** (`CANN 9.2.1`, PyTorch `2.9.0` / `torch_npu 2.9.0`, `NPUGraph` P50) against fair stock baselines (`aclnnOut`, production **`FRACTAL_NZ` `aclnnNZ`**, and Huawei's official fused **`torch_npu.npu_add_rms_norm_dynamic_quant`**):
-
-1. **Full W8A8 Transformer MLP Block (`kernels/w8a8_transformer_mlp/`)**: Standalone `Add+RMSNorm+DynamicQuant` beats official fused `npu_add_rms_norm_dynamic_quant` **15/17 (`1.05×–1.17×`)**; full W8A8 MLP beats `StockFusMLP` **13/15 L2-Hot (up to `1.15×`)** and **11/15 L2-Cold >320 MB (up to `1.11×`; disclosed small losses at large-M `5120`)**.
-2. **W8A8 `SwiGLU + Dynamic INT8 Quant + FRACTAL_NZ QuantMatmul` (`kernels/w8a8_swiglu_quant/`)**: Standalone Ascend C **15/16 (`1.29×–2.01×`)**; E2E **20/20 clean sweep** (L2-Hot `1.07×–1.31×`, L2-Cold `1.05×–1.22×`); Triton `swiglu_quant` ([PR `#28168`](https://github.com/vllm-project/vllm-ascend/pull/28168)) **22/22 (`1.07×–1.88×`)**.
-3. **FP16 `SwiGLU + DownProj` (`kernels/swiglu_downproj/`)**: 3-generation live 910B4 iteration — L2-Hot **18/18** (`1.255×` geomean, peak `1.44×`), L2-Cold **16/18** vs `aclnnOut`, **36/36** vs native `MIX`.
-4. **FP16 `RMSNorm + Linear` (`kernels/rmsnorm_linear/` & [ascend-pdl-rmsnorm-linear](https://github.com/zabr1314/ascend-pdl-rmsnorm-linear))**: **18/18 L2-Cold** vs both `aclnnOut` (`1.060×`) & `FRACTAL_NZ aclnnNZ` (`1.038×`); **39/39** vs native `MIX`.
-
----
-
-## Quick Start (`akf` CLI)
+### Quick Start (`akf` CLI)
 
 ```bash
 pip install -e ".[dev]"
