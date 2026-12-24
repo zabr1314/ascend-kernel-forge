@@ -535,7 +535,7 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
     readme = (repo_root / "README.md").read_text(encoding="utf-8")
     for required_proof in (
         "Public Evidence & Upstream Links",
-        "0 merged / 26 open",
+        "0 merged / 25 open",
         "zabr1314/gpumode-ai-kernels",
         "KellerJordan/modded-nanogpt/pull/429",
         "zabr1314/DualPolarMuon",
@@ -560,8 +560,8 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         "gitcode.com/cann/ops-transformer/pull/20573",
         "gitcode.com/cann/ops-nn/pull/21626",
         "gitcode.com/cann/cannbot-knowledge/pull/420",
-        "gitcode.com/cann/cann-bench/pull/599",
         "gitcode.com/cann/cann-bench/pull/738",
+        "gitcode.com/cann/cann-bench/issues/599",
     ):
         assert required_proof in readme, f"Missing proof link in README.md: {required_proof}"
 
