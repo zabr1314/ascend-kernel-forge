@@ -75,18 +75,21 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         ),
     ),
     (
-        re.compile(r"OutOfResources(?![^\n]*shared\s*memory)[^\n]*ub|out of resource.*ub|vector register spill|ub size.*exceed", re.IGNORECASE),
+        re.compile(
+            r"ub overflow,\s*requires\s+\d+\s+bits\s+while\s+\d+\s+bits\s+available|OutOfResources(?![^\n]*shared\s*memory)[^\n]*ub|out of resource.*ub|vector register spill|ub size.*exceed",
+            re.IGNORECASE,
+        ),
         DiagnosticFinding(
             code="TRITON_UB_OVERFLOW",
             severity="fatal",
-            summary="Triton-Ascend kernel exceeded physical Unified Buffer capacity (192 KB on dav-c220).",
+            summary="Triton-Ascend kernel exceeded physical Unified Buffer capacity (192 KiB / 1,572,864 bits on Ascend 910B/910C).",
             root_cause=(
-                "BLOCK_K / BLOCK_M / num_stages kept too many simultaneous FP16/FP32 vector tensors live "
-                "in UB (or extract_slice doubled live temporaries) for wide K (e.g. K >= 8192)."
+                "BLOCK_K / BLOCK_M / 3D broadcast tiles (e.g. FP32 (2, 128, 128) double-buffered = 256 KiB = 2,097,152 bits "
+                "in Ascend/sglang#1238) kept too many simultaneous FP16/FP32 tensors live in UB."
             ),
             recommended_patch=(
-                "Loop/tile along K with BLOCK_K <= 2048 (or 1024 for FP32 accumulators), drop unnecessary "
-                "extract_slice copies, set num_stages=1 or 2, and load x1/x2 directly by pointer offset."
+                "Flatten contiguous 3D copies to UB-bounded 1D chunks (<= 16 KiB payload, BLOCK_SIZE <= 4096 FP32) or tile "
+                "along K/V with BLOCK_K <= 2048 (or 2D <= 64x64 FP32); drop extract_slice copies and run `akf lint-triton`."
             ),
         ),
     ),
@@ -361,6 +364,12 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
 ]
 
 
+_SUBSUMED_CODES: dict[str, set[str]] = {
+    "TRITON_UB_OVERFLOW": {"UB_OVERFLOW"},
+    "A910C_ADDR_MISALIGN_507035": {"CANN_RUNTIME_ERROR"},
+}
+
+
 def diagnose_failure(log_text: str) -> DiagnosticReport:
     """Analyze compiler, runtime, or statistical failure output into structured patch guidance."""
     findings: list[DiagnosticFinding] = []
@@ -369,6 +378,11 @@ def diagnose_failure(log_text: str) -> DiagnosticReport:
         if pattern.search(log_text) and template.code not in seen_codes:
             findings.append(template)
             seen_codes.add(template.code)
+    suppressed: set[str] = set()
+    for code in seen_codes:
+        suppressed |= _SUBSUMED_CODES.get(code, set())
+    if suppressed:
+        findings = [f for f in findings if f.code not in suppressed]
     return DiagnosticReport(findings=findings)
 
 

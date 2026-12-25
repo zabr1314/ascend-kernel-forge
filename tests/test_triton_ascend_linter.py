@@ -1,11 +1,15 @@
-"""Unit & regression tests for Ascend 910C Triton AST Pre-Flight Linter (`v0.9.0`).
+"""Unit & regression tests for Ascend 910C Triton AST Pre-Flight Linter (`v0.9.1`).
 
-Covers positive (must catch) and negative (must not false-positive) cases for all 4 live-verified
-Ascend 910C (`Ascend910_9362`, CANN 9.0.0, Triton 3.2.0) silicon laws:
+Covers positive (must catch) and negative (must not false-positive) cases for all 9 static rules
+covering 8 live-verified Ascend 910C/910B (`Ascend910_9362`, CANN 9.0.0, Triton 3.2.0) silicon laws:
   1. `A910C_ATOMIC_OR_LIVELOCK` & `A910C_INT64_ATOMIC_ADD_LIVELOCK`
   2. `A910C_UNALIGNED_PACK_STRIDE_507035` (64B / 16*int32 row-stride alignment)
   3. `A910C_TWO_SIDED_MASK_507035` (two-sided range mask vs rebased 1-sided prefix mask)
   4. `A910C_HOST_ZERO_INDEXPUT_LAUNCH_TAX` (host `tensor[idx] = 0` / `torch.zeros` launch tax)
+  5. `ASCEND-UB-OVERFLOW` (192 KiB / 1,572,864-bit AIV UB static budget)
+  6. `ASCEND-INT32-LONGCTX` (32K-1M long-context int32 pointer-offset overflow)
+  7. `ASCEND-CROSS-CORE-WRITE` (sub-32B strided cross-AIV write & redundant double-write)
+  8. `ASCEND-SCFIF-UB-YIELD` (runtime `scf.if` extra >= 32 KiB UB yield buffer)
 Plus CLI (`akf lint-triton`), `static_lint_kernel_source`, `diagnoser.py`, and KB/SKILL parity.
 """
 from __future__ import annotations
@@ -567,7 +571,7 @@ def k(x_ptr, out_ptr, lo, hi, BLOCK: tl.constexpr):
     ).read_text(encoding="utf-8")
     assert top_kb == pkg_kb
 
-    # SKILL.md exists and documents all 4 rule IDs
+    # SKILL.md exists and documents all 9 rule IDs (v0.9.0 + v0.9.1)
     skill_md = (REPO_ROOT / "skills" / "ascend-910c-triton" / "SKILL.md").read_text(encoding="utf-8")
     for rule_id in (
         "A910C_ATOMIC_OR_LIVELOCK",
@@ -575,8 +579,575 @@ def k(x_ptr, out_ptr, lo, hi, BLOCK: tl.constexpr):
         "A910C_TWO_SIDED_MASK_507035",
         "A910C_UNALIGNED_PACK_STRIDE_507035",
         "A910C_HOST_ZERO_INDEXPUT_LAUNCH_TAX",
+        "ASCEND-UB-OVERFLOW",
+        "ASCEND-INT32-LONGCTX",
+        "ASCEND-CROSS-CORE-WRITE",
+        "ASCEND-SCFIF-UB-YIELD",
     ):
         assert rule_id in skill_md
+
+    # Diagnoser matches BiShengHIR exact bit-level UB overflow error (Ascend/sglang#1238)
+    diag_ub = diagnose_failure("ub overflow, requires 2097152 bits while 1572864 bits available!")
+    assert diag_ub.has_fatal
+    assert any(f.code == "TRITON_UB_OVERFLOW" for f in diag_ub.findings)
+
+
+# ---------------------------------------------------------------------------
+# v0.9.1 Rules: ASCEND-UB-OVERFLOW, ASCEND-INT32-LONGCTX,
+#               ASCEND-CROSS-CORE-WRITE, ASCEND-SCFIF-UB-YIELD
+# ---------------------------------------------------------------------------
+
+
+def test_ascend_ub_overflow_qwen36_and_static_tiles():
+    # Positive 1: Pre-fix Qwen3.6 `move_cache_dynamic_last_kernel_h_block` (Ascend/sglang#1238)
+    qwen36_old = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def move_cache_dynamic_last_kernel_h_block(
+    dst_ptr, src_ptr, h_dim, dim_v, dim_k,
+    H_BLOCK_SIZE: tl.constexpr, BLOCK_V: tl.constexpr, BLOCK_K: tl.constexpr,
+):
+    h_offsets = tl.arange(0, H_BLOCK_SIZE)
+    v_offsets = tl.arange(0, BLOCK_V)
+    k_offsets = tl.arange(0, BLOCK_K)
+    for h_start in range(0, h_dim, H_BLOCK_SIZE):
+        h_real = h_start + h_offsets
+        mask = (h_real < h_dim)[:, None, None] & (v_offsets < dim_v)[None, :, None] & (k_offsets < dim_k)[None, None, :]
+        linear_offset = h_real[:, None, None] * dim_v * dim_k + v_offsets[None, :, None] * dim_k + k_offsets[None, None, :]
+        blk = tl.load(src_ptr + linear_offset, mask=mask, other=0)
+        tl.store(dst_ptr + linear_offset, blk, mask=mask)
+
+def launch(dst, src, H, V, K):
+    move_cache_dynamic_last_kernel_h_block[(1,)](
+        dst, src, H, V, K,
+        H_BLOCK_SIZE=2,
+        BLOCK_V=triton.next_power_of_2(V),
+        BLOCK_K=triton.next_power_of_2(K),
+    )
+"""
+    r_qwen = lint_ascend_triton_source(qwen36_old)
+    assert not r_qwen.ok
+    assert any(f.rule_id == "ASCEND-UB-OVERFLOW" and "next_power_of_2" in f.message for f in r_qwen.errors)
+
+    # Positive 2: Static known (2, 128, 128) FP32 double-buffered tile in loop (256 KiB > 192 KiB)
+    static_3d = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def k_static_3d(src_ptr, dst_ptr, n_iters):
+    h = tl.arange(0, 2)
+    v = tl.arange(0, 128)
+    k = tl.arange(0, 128)
+    off = h[:, None, None] * 16384 + v[None, :, None] * 128 + k[None, None, :]
+    for _ in range(n_iters):
+        x = tl.load(src_ptr + off)
+        tl.store(dst_ptr + off, x)
+"""
+    r_static = lint_ascend_triton_source(static_3d)
+    assert not r_static.ok
+    assert any(f.rule_id == "ASCEND-UB-OVERFLOW" and "192 KiB" in f.message for f in r_static.errors)
+
+    # Positive 3: Static tl.zeros((4, 128, 128), dtype=tl.float32) = 256 KiB > 192 KiB
+    big_zeros = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def k_big_zeros(out_ptr):
+    buf = tl.zeros((4, 128, 128), dtype=tl.float32)
+    tl.store(out_ptr, tl.sum(buf))
+"""
+    r_zeros = lint_ascend_triton_source(big_zeros)
+    assert not r_zeros.ok and any(f.rule_id == "ASCEND-UB-OVERFLOW" for f in r_zeros.errors)
+
+    # Negative: Fixed Qwen3.6 1D chunked copy + bounded 2D KDA + dynamic unknown 2D shape -> 0 false positives
+    safe_ub = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def move_cache_fixed(src_ptr, dst_ptr, total_elems, BLOCK_SIZE: tl.constexpr):
+    offs = tl.arange(0, BLOCK_SIZE)
+    for off0 in range(0, total_elems, BLOCK_SIZE):
+        idx = off0 + offs
+        m = idx < total_elems
+        x = tl.load(src_ptr + idx, mask=m)
+        tl.store(dst_ptr + idx, x, mask=m)
+
+@triton.jit
+def kda_2d_fixed(src_ptr, dst_ptr, dim_v, dim_k, BLOCK_V: tl.constexpr, BLOCK_K: tl.constexpr):
+    vr = tl.arange(0, BLOCK_V)
+    kr = tl.arange(0, BLOCK_K)
+    for vs in range(0, dim_v, BLOCK_V):
+        vo = vs + vr
+        for ks in range(0, dim_k, BLOCK_K):
+            ko = ks + kr
+            off = vo[:, None] * dim_k + ko[None, :]
+            m = (vo < dim_v)[:, None] & (ko < dim_k)[None, :]
+            tl.store(dst_ptr + off, tl.load(src_ptr + off, mask=m), mask=m)
+
+def launch_safe(src, dst, n, v, k):
+    move_cache_fixed[(1,)](src, dst, n, BLOCK_SIZE=4096)
+    kda_2d_fixed[(1,)](src, dst, v, k, BLOCK_V=64, BLOCK_K=64)
+"""
+    r_safe = lint_ascend_triton_source(safe_ub, strict=True)
+    assert r_safe.ok and len(r_safe.findings) == 0, r_safe.format_text()
+
+
+def test_ascend_int32_longctx_flagmega_qwen4_and_safe_i64():
+    # Positive 1: FlagMega `dsa_paged_attention` `page.to(tl.int32) * 16777216` & `page * cache_stride_0`
+    flagmega_old = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def dsa_decode_old(kv_ptr, block_table_ptr, out_ptr, cache_stride_0, BLOCK: tl.constexpr):
+    pid = tl.program_id(0)
+    page = tl.load(block_table_ptr + pid).to(tl.int32)
+    base_const = page * 16777216
+    base_sym = page * cache_stride_0
+    offs = tl.arange(0, BLOCK)
+    v1 = tl.load(kv_ptr + base_const + offs)
+    v2 = tl.load(kv_ptr + base_sym + offs)
+    tl.store(out_ptr + tl.cast(pid, tl.int64) * BLOCK + offs, v1 + v2)
+"""
+    r_fm = lint_ascend_triton_source(flagmega_old)
+    assert not r_fm.ok
+    assert len([f for f in r_fm.errors if f.rule_id == "ASCEND-INT32-LONGCTX"]) == 2
+
+    # Positive 2: Pre-fix Qwen4 `prepare_qli_query` chained int32 `(token * PADDED_HEADS + heads) * DIM`
+    qwen4_int32 = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def qli_old_i32(q_ptr, out_ptr, num_tokens, rows_per_core, PADDED_HEADS: tl.constexpr, DIM: tl.constexpr):
+    ch = tl.arange(0, DIM)
+    hs = tl.arange(0, PADDED_HEADS)
+    for offset in range(rows_per_core):
+        token = tl.program_id(0) + offset * tl.num_programs(0)
+        if token < num_tokens:
+            dest_base = token * PADDED_HEADS
+            tl.store(out_ptr + (dest_base + hs)[:, None] * DIM + ch[None, :], tl.zeros((PADDED_HEADS, DIM), dtype=tl.int8))
+"""
+    r_q4 = lint_ascend_triton_source(qwen4_int32)
+    assert not r_q4.ok
+    assert any(f.rule_id == "ASCEND-INT32-LONGCTX" for f in r_q4.errors)
+
+    # Positive 3: Un-widened `pid * layer_stride` in pointer math
+    pid_stride = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def k_pid_stride(x_ptr, out_ptr, layer_stride, BLOCK: tl.constexpr):
+    pid = tl.program_id(0)
+    offs = tl.arange(0, BLOCK)
+    v = tl.load(x_ptr + pid * layer_stride + offs)
+    tl.store(out_ptr + pid * layer_stride + offs, v)
+"""
+    r_ps = lint_ascend_triton_source(pid_stride)
+    assert not r_ps.ok and any(f.rule_id == "ASCEND-INT32-LONGCTX" for f in r_ps.errors)
+
+    # Negative: Promoted `tl.int64` outer index/stride passes cleanly under --strict
+    safe_i64 = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def dsa_decode_fixed(kv_ptr, block_table_ptr, out_ptr, cache_stride_0, BLOCK: tl.constexpr):
+    pid = tl.program_id(0).to(tl.int64)
+    page = tl.load(block_table_ptr + pid).to(tl.int64)
+    base = page * tl.cast(cache_stride_0, tl.int64)
+    offs = tl.arange(0, BLOCK)
+    v = tl.load(kv_ptr + base + offs)
+    tl.store(out_ptr + pid * BLOCK + offs, v)
+"""
+    r_ok = lint_ascend_triton_source(safe_i64, strict=True)
+    assert r_ok.ok and len(r_ok.findings) == 0, r_ok.format_text()
+
+
+def test_ascend_cross_core_write_qwen4_and_contiguous_32b_fix():
+    # Positive 1: Strided cross-AIV sub-32B FP16 vector write (8 * 2B = 16B < 32B)
+    sub32_strided = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def bad_sub32_store(scales_ptr, num_tokens, rows_per_core):
+    hs = tl.arange(0, 8)
+    ones = tl.full((8,), 1.0, dtype=tl.float16)
+    for offset in range(rows_per_core):
+        token = tl.program_id(0) + offset * tl.num_programs(0)
+        if token < num_tokens:
+            base = tl.cast(token, tl.int64) * 8
+            tl.store(scales_ptr + base + hs, ones)
+"""
+    r_sub = lint_ascend_triton_source(sub32_strided)
+    assert not r_sub.ok
+    assert any(f.rule_id == "ASCEND-CROSS-CORE-WRITE" and "16 bytes" in f.message for f in r_sub.errors)
+
+    # Positive 2: Pre-fix Qwen4 `HEAD_TILES = (4, 8, ...)` + redundant unmasked/masked double write
+    qwen4_double = """
+import triton
+import triton.language as tl
+
+QLI_V2_HEAD_TILES = (4, 8, 16, 32, 64)
+
+@triton.jit
+def bad_qwen4_store(out_ptr, scales_ptr, num_tokens, rows_per_core, HEADS: tl.constexpr, PADDED_HEADS: tl.constexpr, DIM: tl.constexpr):
+    hs = tl.arange(0, PADDED_HEADS)
+    ch = tl.arange(0, DIM)
+    for offset in range(rows_per_core):
+        token = tl.program_id(0) + offset * tl.num_programs(0)
+        if token < num_tokens:
+            base = tl.cast(token, tl.int64) * PADDED_HEADS
+            if HEADS < PADDED_HEADS:
+                tl.store(out_ptr + base * DIM + hs[:, None] * DIM + ch[None, :], tl.zeros((PADDED_HEADS, DIM), dtype=tl.int8))
+            tl.store(scales_ptr + base + hs, tl.full((PADDED_HEADS,), 1.0, dtype=tl.float16))
+            active = hs < HEADS
+            tl.store(out_ptr + base * DIM + hs[:, None] * DIM + ch[None, :], tl.zeros((PADDED_HEADS, DIM), dtype=tl.int8), mask=active[:, None])
+"""
+    r_q4 = lint_ascend_triton_source(qwen4_double)
+    assert not r_q4.ok
+    assert any(f.rule_id == "ASCEND-CROSS-CORE-WRITE" and f.severity == "error" for f in r_q4.findings)
+    assert any(f.rule_id == "ASCEND-CROSS-CORE-WRITE" and f.severity == "warning" for f in r_q4.findings)
+
+    # Negative: Contiguous 32B-aligned group partitioning + single unmasked store + scalar scale store pass
+    safe_group = """
+import triton
+import triton.language as tl
+
+QLI_V2_HEAD_TILES = (4, 8, 16, 32, 64)
+
+@triton.jit
+def good_qwen4_store(scales_ptr, num_tasks, num_groups, HEAD_BLOCK: tl.constexpr, TASKS_PER_GROUP: tl.constexpr):
+    pid = tl.program_id(0)
+    num_progs = tl.num_programs(0)
+    base_groups = num_groups // num_progs
+    extra_groups = num_groups % num_progs
+    start_group = pid * base_groups + tl.where(pid < extra_groups, pid, extra_groups)
+    group_count = base_groups + tl.where(pid < extra_groups, 1, 0)
+    start_task = start_group * TASKS_PER_GROUP
+    end_task = tl.minimum((start_group + group_count) * TASKS_PER_GROUP, num_tasks)
+    hs = tl.arange(0, HEAD_BLOCK)
+    ones = tl.full((HEAD_BLOCK,), 1.0, dtype=tl.float16)
+    for task in range(start_task, end_task):
+        base = tl.cast(task, tl.int64) * HEAD_BLOCK
+        tl.store(scales_ptr + base + hs, ones)
+
+@triton.jit
+def good_scalar_scale_store(x_ptr, out_ptr, scale_ptr, num_rows, stride_r, BLOCK_K: tl.constexpr):
+    pid = tl.program_id(0)
+    num_progs = tl.num_programs(0)
+    stride_i64 = tl.cast(stride_r, tl.int64)
+    for row_id in range(pid, num_rows, num_progs):
+        row_i64 = tl.cast(row_id, tl.int64)
+        offs = tl.arange(0, BLOCK_K)
+        vals = tl.load(x_ptr + row_i64 * stride_i64 + offs).to(tl.float32)
+        tl.store(out_ptr + row_i64 * stride_i64 + offs, vals.to(tl.int8))
+        tl.store(scale_ptr + row_i64, tl.max(tl.abs(vals), axis=0))
+"""
+    r_ok = lint_ascend_triton_source(safe_group, strict=True)
+    assert r_ok.ok and len(r_ok.findings) == 0, r_ok.format_text()
+
+
+def test_ascend_scfif_ub_yield_s1_fused_8k_and_branchless_fix():
+    # Positive: Live 910C `S1_fused_8k` bug — runtime `if is_random: logits = logits / temp` inside nested loop (error!)
+    s1_buggy = """
+import triton
+import triton.language as tl
+
+_COARSE_BLOCK_SIZE = 8192
+
+@triton.jit
+def s1_fused_8k_buggy(logits_ptr, temp_ptr, num_tokens, num_blocks, COARSE_BLOCK_SIZE: tl.constexpr):
+    pid = tl.program_id(0).to(tl.int64)
+    n_progs = tl.num_programs(0).to(tl.int64)
+    for tok in tl.range(pid, num_tokens, n_progs):
+        temp = tl.load(temp_ptr + tok).to(tl.float32)
+        is_random = temp != 0.0
+        for b in tl.range(0, num_blocks):
+            offs = tl.arange(0, COARSE_BLOCK_SIZE)
+            logits = tl.load(logits_ptr + tok * 65536 + b * COARSE_BLOCK_SIZE + offs).to(tl.float32)
+            if is_random:
+                logits = logits / temp
+            tl.max(logits, axis=0)
+
+def launch(l, t):
+    s1_fused_8k_buggy[(1,)](l, t, 4, 8, COARSE_BLOCK_SIZE=_COARSE_BLOCK_SIZE)
+"""
+    r_bug = lint_ascend_triton_source(s1_buggy)
+    assert not r_bug.ok
+    assert any(f.rule_id == "ASCEND-SCFIF-UB-YIELD" and f.severity == "error" for f in r_bug.findings)
+
+    # Negative: Fixed branchless `safe_temp = tl.where(is_random, temp, 1.0)` under compile-time `APPLY_TEMPERATURE`
+    s1_fixed = """
+import triton
+import triton.language as tl
+
+_COARSE_BLOCK_SIZE = 8192
+
+@triton.jit
+def s1_fused_8k_fixed(
+    logits_ptr, temp_ptr, num_tokens, num_blocks,
+    APPLY_TEMPERATURE: tl.constexpr, COARSE_BLOCK_SIZE: tl.constexpr,
+):
+    pid = tl.program_id(0).to(tl.int64)
+    n_progs = tl.num_programs(0).to(tl.int64)
+    for tok in tl.range(pid, num_tokens, n_progs):
+        temp = tl.load(temp_ptr + tok).to(tl.float32)
+        is_random = temp != 0.0
+        for b in tl.range(0, num_blocks):
+            offs = tl.arange(0, COARSE_BLOCK_SIZE)
+            logits = tl.load(logits_ptr + tok * 65536 + b * COARSE_BLOCK_SIZE + offs).to(tl.float32)
+            if APPLY_TEMPERATURE:
+                safe_temp = tl.where(is_random, temp, 1.0)
+                logits = logits / safe_temp
+            tl.max(logits, axis=0)
+
+def launch(l, t):
+    s1_fixed = s1_fused_8k_fixed[(1,)](l, t, 4, 8, APPLY_TEMPERATURE=True, COARSE_BLOCK_SIZE=_COARSE_BLOCK_SIZE)
+    return s1_fixed
+"""
+    r_fix = lint_ascend_triton_source(s1_fixed, strict=True)
+    assert r_fix.ok and len(r_fix.findings) == 0, r_fix.format_text()
+
+
+def test_v091_red_team_p0_p1_p2_regressions():
+    # P0-1: Canonical 2D row-wise Softmax kernel MUST pass cleanly under --strict (0 errors, 0 warnings)
+    softmax_2d = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def softmax_kernel(output_ptr, input_ptr, input_row_stride, output_row_stride, n_cols, BLOCK_SIZE: tl.constexpr):
+    row_idx = tl.program_id(0)
+    row_start_ptr = input_ptr + row_idx * input_row_stride
+    col_offsets = tl.arange(0, BLOCK_SIZE)
+    mask = col_offsets < n_cols
+    row = tl.load(row_start_ptr + col_offsets, mask=mask, other=-float("inf"))
+    tl.store(output_ptr + row_idx * output_row_stride + col_offsets, row, mask=mask)
+"""
+    r_sm = lint_ascend_triton_source(softmax_2d, strict=True)
+    assert r_sm.ok and len(r_sm.findings) == 0, r_sm.format_text()
+
+    # P0-2: Inline `tl.load(block_table_ptr + pid).to(tl.int32) * cache_stride_0` MUST be caught
+    dsa_inline = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def dsa_inline(kv_ptr, block_table_ptr, out_ptr, cache_stride_0, BLOCK: tl.constexpr):
+    pid = tl.program_id(0)
+    base = tl.load(block_table_ptr + pid).to(tl.int32) * cache_stride_0
+    offs = tl.arange(0, BLOCK)
+    v = tl.load(kv_ptr + base + offs)
+    tl.store(out_ptr + tl.cast(pid, tl.int64) * BLOCK + offs, v)
+"""
+    r_di = lint_ascend_triton_source(dsa_inline)
+    assert not r_di.ok and any(f.rule_id == "ASCEND-INT32-LONGCTX" for f in r_di.errors), r_di.format_text()
+
+    # P0-3 + P1-6: `ASCEND-SCFIF-UB-YIELD` across `tl.exp`, `-x`, `tl.clamp`, `AugAssign`, tuple-unpack, `AnnAssign`,
+    # plus NO false positive on module-level bool constants or `.value` constexpr attributes!
+    scfif_evasions = """
+import triton
+import triton.language as tl
+
+USE_SCALE = True
+
+@triton.jit
+def k_scfif_cases(x_ptr, is_rand, N, APPLY_TEMP: tl.constexpr, BLOCK: tl.constexpr = 8192):
+    offs = tl.arange(0, BLOCK)
+    x = tl.load(x_ptr + offs, mask=offs < N).to(tl.float32)
+    w = tl.exp(-tl.clamp(x, -10.0, 10.0))
+    if USE_SCALE:
+        x = x * 2.0
+    if APPLY_TEMP.value:
+        x = x + 1.0
+    if is_rand:
+        w /= 2.0
+    if is_rand:
+        w, x = w * 0.5, x + 0.5
+    tl.store(x_ptr + offs, w + x, mask=offs < N)
+"""
+    r_sc = lint_ascend_triton_source(scfif_evasions)
+    scfif_lines = [f.line for f in r_sc.findings if f.rule_id == "ASCEND-SCFIF-UB-YIELD"]
+    # Must NOT fire on `USE_SCALE` or `APPLY_TEMP.value`, MUST fire on `w /= 2.0` and `w, x = ...`
+    assert len(scfif_lines) == 3, r_sc.format_text()  # w /= 2.0 + w and x in tuple unpack
+
+    # P1-1 (a, b, c): Inline chained Qwen4 product, arbitrary offset var name, and AugAssign
+    int32_bypasses = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def k_bypasses(x_ptr, out_ptr, num_tokens, rows_per_core, layer_stride, PADDED_HEADS: tl.constexpr, DIM: tl.constexpr):
+    pid = tl.program_id(0)
+    row_start = pid * layer_stride
+    offs = tl.arange(0, DIM)
+    hs = tl.arange(0, PADDED_HEADS)
+    v = tl.load(x_ptr + row_start + offs)
+    acc_off = 0
+    acc_off += pid * layer_stride
+    v2 = tl.load(x_ptr + acc_off + offs)
+    for offset in range(rows_per_core):
+        token = tl.program_id(0) + offset * tl.num_programs(0)
+        if token < num_tokens:
+            tl.store(out_ptr + (token * PADDED_HEADS + hs)[:, None] * DIM + offs[None, :], tl.zeros((PADDED_HEADS, DIM), dtype=tl.int8))
+    tl.store(out_ptr + tl.cast(pid, tl.int64) * DIM + offs, v + v2)
+"""
+    r_bp = lint_ascend_triton_source(int32_bypasses)
+    i32_errs = [f for f in r_bp.errors if f.rule_id == "ASCEND-INT32-LONGCTX"]
+    assert len(i32_errs) >= 3, r_bp.format_text()
+
+    # P1-2: Sound `if/else` branch narrowing (`page` narrowed to int32 on one branch MUST be caught!)
+    branch_narrow = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def k_branch_narrow(kv_ptr, block_table_ptr, cond, cache_stride_0, BLOCK: tl.constexpr):
+    pid = tl.program_id(0).to(tl.int64)
+    page = tl.load(block_table_ptr + pid).to(tl.int64)
+    if cond:
+        page = page.to(tl.int32)
+    base = page * cache_stride_0
+    offs = tl.arange(0, BLOCK)
+    tl.store(kv_ptr + base + offs, tl.zeros((BLOCK,), dtype=tl.float32))
+"""
+    r_bn = lint_ascend_triton_source(branch_narrow)
+    assert not r_bn.ok and any(f.rule_id == "ASCEND-INT32-LONGCTX" for f in r_bn.errors), r_bn.format_text()
+
+    # P1-3: Disjoint shifted stores + mutually exclusive if/else stores pass; pointer-alias double-write caught
+    disjoint_stores = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def k_split_write(out_ptr, x_ptr, N, has_full, rem, BLOCK: tl.constexpr):
+    pid = tl.program_id(0).to(tl.int64)
+    offs = tl.arange(0, BLOCK)
+    if has_full:
+        tl.store(out_ptr + pid * 2 * BLOCK + offs, tl.load(x_ptr + offs))
+    if rem > 0:
+        tl.store(out_ptr + pid * 2 * BLOCK + BLOCK + offs, tl.load(x_ptr + BLOCK + offs), mask=offs < rem)
+
+@triton.jit
+def k_if_else_store(out_ptr, x_ptr, cond, N, BLOCK: tl.constexpr):
+    pid = tl.program_id(0).to(tl.int64)
+    offs = tl.arange(0, BLOCK)
+    if cond:
+        tl.store(out_ptr + pid * BLOCK + offs, tl.load(x_ptr + offs))
+    else:
+        tl.store(out_ptr + pid * BLOCK + offs, tl.load(x_ptr + offs), mask=offs < N)
+"""
+    r_dj = lint_ascend_triton_source(disjoint_stores, strict=True)
+    assert r_dj.ok and len(r_dj.findings) == 0, r_dj.format_text()
+
+    alias_double = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def k_alias_double(out_ptr, num_tokens, rows_per_core, BLOCK: tl.constexpr):
+    offs = tl.arange(0, BLOCK)
+    for offset in range(rows_per_core):
+        tok = tl.program_id(0) + offset * tl.num_programs(0)
+        if tok < num_tokens:
+            base = tl.cast(tok, tl.int64) * BLOCK
+            p0 = out_ptr + base
+            tl.store(p0 + offs, tl.zeros((BLOCK,), dtype=tl.float32))
+            tl.store(out_ptr + base + offs, tl.full((BLOCK,), 1.0, dtype=tl.float32), mask=offs < 32)
+"""
+    r_ad = lint_ascend_triton_source(alias_double)
+    assert any(f.rule_id == "ASCEND-CROSS-CORE-WRITE" and f.severity == "warning" for f in r_ad.findings), r_ad.format_text()
+
+    # P1-4: Sub-32B `int8` store inferred from host `torch.empty(..., dtype=torch.int8)` (16B < 32B)
+    host_i8_sub32 = """
+import torch
+import triton
+import triton.language as tl
+
+@triton.jit
+def copy_sub32_i8(src_ptr, dst_ptr, num_tokens, rows_per_core):
+    offs = tl.arange(0, 16)
+    for offset in range(rows_per_core):
+        tok = tl.program_id(0) + offset * tl.num_programs(0)
+        if tok < num_tokens:
+            base = tl.cast(tok, tl.int64) * 16
+            x = tl.load(src_ptr + base + offs)
+            tl.store(dst_ptr + base + offs, x)
+
+def launch(src, n):
+    dst = torch.empty((n, 16), dtype=torch.int8, device=src.device)
+    copy_sub32_i8[(4,)](src, dst, n, 1)
+    return dst
+"""
+    r_i8 = lint_ascend_triton_source(host_i8_sub32)
+    assert not r_i8.ok and any(f.rule_id == "ASCEND-CROSS-CORE-WRITE" and "16 bytes" in f.message for f in r_i8.errors), r_i8.format_text()
+
+    # P1-5: `@triton.autotune`, cross-call pair non-mixing, `tl.expand_dims`, and 2D `[:, :, None]`
+    autotune_and_cross_call = """
+import triton
+import triton.language as tl
+
+@triton.autotune(
+    configs=[
+        triton.Config({"H_BLOCK": 2, "BLOCK_V": 32, "BLOCK_K": 32}, num_warps=4),
+    ],
+    key=["N"],
+)
+@triton.jit
+def safe_autotuned_3d(src_ptr, dst_ptr, N, H_BLOCK: tl.constexpr, BLOCK_V: tl.constexpr, BLOCK_K: tl.constexpr):
+    h = tl.arange(0, H_BLOCK)
+    v = tl.arange(0, BLOCK_V)
+    k = tl.arange(0, BLOCK_K)
+    for i in range(N):
+        off = h[:, None, None] * (BLOCK_V * BLOCK_K) + v[None, :, None] * BLOCK_K + k[None, None, :]
+        x = tl.load(src_ptr + off)
+        tl.store(dst_ptr + off, x)
+
+@triton.jit
+def safe_two_call_2d(src_ptr, dst_ptr, BM: tl.constexpr, BN: tl.constexpr):
+    r = tl.arange(0, BM)
+    c = tl.arange(0, BN)
+    x = tl.load(src_ptr + r[:, None] * BN + c[None, :])
+    tl.store(dst_ptr + r[:, None] * BN + c[None, :], x)
+
+def launch_safe(s, d):
+    safe_two_call_2d[(1,)](s, d, BM=256, BN=64)
+    safe_two_call_2d[(1,)](s, d, BM=64, BN=256)
+"""
+    r_at = lint_ascend_triton_source(autotune_and_cross_call, strict=True)
+    assert r_at.ok and len(r_at.findings) == 0, r_at.format_text()
+
+    expand_dims_3d_overflow = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def bad_expand_dims(src_ptr, dst_ptr, N, H: tl.constexpr = 2, V: tl.constexpr = 128, K: tl.constexpr = 128):
+    h = tl.expand_dims(tl.expand_dims(tl.arange(0, H), 1), 2)
+    vk = tl.arange(0, V)[:, None] * K + tl.arange(0, K)[None, :]
+    vk3 = vk[None, :, :]
+    for i in range(N):
+        x = tl.load(src_ptr + h * (V * K) + vk3)
+        tl.store(dst_ptr + h * (V * K) + vk3, x)
+"""
+    r_ed = lint_ascend_triton_source(expand_dims_3d_overflow)
+    assert not r_ed.ok and any(f.rule_id == "ASCEND-UB-OVERFLOW" for f in r_ed.errors), r_ed.format_text()
+
+    # P2-1: `diagnoser.py` deduplicates subsumed generic codes & handles non-1572864 UB limits
+    d_ub = diagnose_failure("ub overflow, requires 2097152 bits while 1572864 bits available!")
+    assert [f.code for f in d_ub.findings] == ["TRITON_UB_OVERFLOW"], [f.code for f in d_ub.findings]
+    d_ub2 = diagnose_failure("ub overflow, requires 3000000 bits while 2097152 bits available!")
+    assert [f.code for f in d_ub2.findings] == ["TRITON_UB_OVERFLOW"], [f.code for f in d_ub2.findings]
+    d_507 = diagnose_failure("EZ9999: vec error info: 0xd000000fb errcode:(0, 0x10000, 0) 507035 ADDR_MISALIGN")
+    assert [f.code for f in d_507.findings] == ["A910C_ADDR_MISALIGN_507035"], [f.code for f in d_507.findings]
 
 
 if __name__ == "__main__":

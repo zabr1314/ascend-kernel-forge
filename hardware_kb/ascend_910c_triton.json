@@ -52,6 +52,26 @@
       "id": "A910C_FUSED_CLEAR_AND_ACTIVE_PROFILER",
       "severity": "perf_critical",
       "rule": "Eliminate host-side tensor[idx] = 0 (aclnnIndexPutV2 + BroadcastTo), torch.zeros(), and separate unconditional pack launches by fusing inline clear + direct write into a single owner kernel (7 kernels 2025.11 us -> 1 kernel 95.00 us, 21.32x on short_r64_p32_o32). Always pre-allocate torch.npu.Event pairs outside loops (avoids +900 us bimodal bubble), flush 256 MB L2-Cold, and use Active-Window torch_npu.profiler with fail-closed CSV checks."
+    },
+    {
+      "id": "ASCEND-UB-OVERFLOW",
+      "severity": "fatal",
+      "rule": "Ascend 910B/910C AIV Unified Buffer is 192 KiB (1,572,864 bits). BiShengHIR automatically double-buffers loop tiles, so an untiled 3D FP32 (2, 128, 128) tile needs 256 KiB (2,097,152 bits) and fails compilation (Ascend/sglang#1238 Qwen3.6-35B-A3B). Flatten contiguous 3D slices into UB-bounded 1D chunks (<= 16 KiB single-buffer payload) or loop the outer axis with bounded 2D (BLOCK_V, BLOCK_K) tiles."
+    },
+    {
+      "id": "ASCEND-INT32-LONGCTX",
+      "severity": "fatal",
+      "rule": "For 32K-1M long-context KV/state pools (>4 GiB) or large batches (tokens >= 262,144), multiplying int32 tl.program_id(...) or int32 page/block_table indices by outer strides silently overflows INT32_MAX into OOB memory accesses (FlagMega dsa_paged_attention, Qwen3.6 mamba_state_update, Qwen4 prepare_qli_query). Promote outer scalar indices and strides to tl.int64 while keeping inner vector lanes int32."
+    },
+    {
+      "id": "ASCEND-CROSS-CORE-WRITE",
+      "severity": "correctness",
+      "rule": "Avoid strided per-core interleaving (pid + offset * num_progs) when issuing sub-32-byte vector tl.store bursts (e.g. Qwen4 prepare_qli_query FP16 PADDED_HEADS in {4, 8} -> 8B/16B < 32B Ascend MTE3 DMA block), which forces adjacent AIV cores into the same 32B DMA block / 64B cache line. Partition cores on contiguous 32B-aligned groups (TASKS_PER_GROUP) and merge padding in registers via tl.where for a single unmasked store."
+    },
+    {
+      "id": "ASCEND-SCFIF-UB-YIELD",
+      "severity": "fatal",
+      "rule": "Live-verified on Ascend910_9362 (S1_fused_8k categorical_sample): a runtime (non-constexpr) if-branch reassigning a >= 32 KiB vector tile (e.g. if is_random: logits = logits / temp on 8K FP32) lowers to MLIR scf.if with an extra 32 KiB UB yield buffer, overflowing 192 KiB UB (1,645,056 > 1,572,864 bits). Replace with branchless tl.where (safe_temp = tl.where(is_random, temp, 1.0)) to reclaim 32 KiB UB."
     }
   ]
 }

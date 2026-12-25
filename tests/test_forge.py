@@ -1,4 +1,4 @@
-"""Comprehensive multi-backend unit & live integration tests for KernelForge (`ascend-kernel-forge` v0.9.0).
+"""Comprehensive multi-backend unit & live integration tests for KernelForge (`ascend-kernel-forge` v0.9.1).
 
 Covers:
   - Multi-backend Plugin Registry (`ascend`, `nvidia`, `ml_training`) & CLI `akf plugins`
@@ -85,6 +85,10 @@ def test_plugin_registry_and_multi_domain_kbs():
         "A910C_STRIDE_64B_ALIGN_507035",
         "A910C_TWO_SIDED_MASK_507035",
         "A910C_FUSED_CLEAR_AND_ACTIVE_PROFILER",
+        "ASCEND-UB-OVERFLOW",
+        "ASCEND-INT32-LONGCTX",
+        "ASCEND-CROSS-CORE-WRITE",
+        "ASCEND-SCFIF-UB-YIELD",
     ):
         assert inv_id in kb910c_prompt
 

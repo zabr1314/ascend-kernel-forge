@@ -1,4 +1,4 @@
-# KernelForge (`ascend-kernel-forge` v0.9.0)
+# KernelForge (`ascend-kernel-forge` v0.9.1)
 
 [![CI](https://github.com/zabr1314/ascend-kernel-forge/actions/workflows/ci.yml/badge.svg)](https://github.com/zabr1314/ascend-kernel-forge/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](pyproject.toml)
@@ -80,7 +80,7 @@ Starter prompt:
 ## Repository Contents
 
 ### 1. Seven Drop-In 1-Page Hardware Memory Packs (`skills/`)
-- **[`skills/ascend-910c-triton/SKILL.md`](skills/ascend-910c-triton/SKILL.md)** *(Live Ascend 910C `Ascend910_9362` Verified · v0.9.0)* — 4 live-verified CANN 9.0.0 / Triton 3.2.0 silicon laws from `vllm-ascend#14158` (`164/164` tests, `28/28` L2-Hot up to `29.09×`, `27/27` L2-Cold, 16-step E2E `1.612×`): `int64` `tl.atomic_add` & `tl.atomic_or` livelock avoidance, 64-byte (`16 × int32`) packed row-stride alignment (`507035`), rebased 1-sided prefix masks (`507035`), and fused inline-clear single-owner kernels (`7 kernels 2025 µs → 1 kernel 95 µs`) — automated on CPU by **`akf lint-triton`**.
+- **[`skills/ascend-910c-triton/SKILL.md`](skills/ascend-910c-triton/SKILL.md)** *(Live Ascend 910C `Ascend910_9362` Verified · v0.9.1)* — 8 silicon & LLM-verified CANN 9.0.0 / Triton 3.2.0 laws from `vllm-ascend#14158` (`164/164` tests, `28/28` L2-Hot up to `29.09×`, `27/27` L2-Cold, 16-step E2E `1.612×`), `Ascend/sglang#1238` (Qwen3.6), FlagMega `dsa_paged_attention`, Qwen4 `prepare_qli_query`, and 910C `S1_fused_8k`: `int64` `tl.atomic_add` & `tl.atomic_or` livelock avoidance, 64B packed stride (`507035`), rebased 1-sided prefix masks (`507035`), fused inline-clear kernels (`7 kernels 2025 µs → 1 kernel 95 µs`), plus **`ASCEND-UB-OVERFLOW`**, **`ASCEND-INT32-LONGCTX`**, **`ASCEND-CROSS-CORE-WRITE`**, and **`ASCEND-SCFIF-UB-YIELD`** — automated on CPU by **`akf lint-triton`**.
 - **[`skills/ascend-dav-c220/SKILL.md`](skills/ascend-dav-c220/SKILL.md)** *(Live 910B4 Verified)* — 512 KB L1, 64 KB L0A/L0B (`2 × 32 KB` ping-pong banks, `error 507015`), 192 KB UB, `50 MHz` `MIX` vs Dual-Stream PDL probes, Zero-DCCI coherence, `FRACTAL_NZ`, plus 3 BiShengIR Triton 3.6 vectorization laws (`sgl-kernel-npu#1304`).
 - **[`skills/metax-c550-maca/SKILL.md`](skills/metax-c550-maca/SKILL.md)** *(Live C550 64GB Verified)* — `104 APs`, `Wave64`, `8 MB L2` (`32–64 MB` flush), GEMM rooflines (`33.9 / 52.5 / 155.6 / 160.9 TFLOPS`), and **12 Triton 3.6.0 / MACA 3.9 compiler gotchas** (`7.7×` loop-carried 2-D pointer spill, `<= 32 KB` 2-block occupancy, `Wave64 num_warps <= 16`, `4 KB/thread pri_mem_sz`, `num_warps=8` `D=128` corruption).
 - **[`skills/nvidia-gpu-mode/SKILL.md`](skills/nvidia-gpu-mode/SKILL.md)** *(Live GPU MODE Verified)* — `A100/H100/L4/B200` SMEM/register ceilings, `160 MB` L2 flush, ABBA CUDA Events, 50× pointer-reuse checks.
@@ -105,7 +105,7 @@ Starter prompt:
 
 ---
 
-## Optional Air-Gapped Verifier & CLI (`akf` v0.9.0)
+## Optional Air-Gapped Verifier & CLI (`akf` v0.9.1)
 
 For intranet environments that forbid external cloud APIs, `akf` connects to local **Ollama / vLLM / SGLang** endpoints (`airgap_strict=True`: blocks public hosts, `HTTP_PROXY`, and 3xx redirects; strips `<think>` / `reasoning_content`):
 
