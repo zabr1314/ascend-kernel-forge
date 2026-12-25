@@ -1,0 +1,41 @@
+# Drop-in GitHub Actions PR gate for Ascend Triton repositories (v0.9.4).
+# Zero NPU card-hours, zero pip installs (pure Python 3.10+ stdlib).
+#
+# First-time onboarding (2 commands on your repo):
+#   akf scan-repo vllm_ascend/ops/triton --write-baseline .akf-baseline.json
+#   git add .akf-baseline.json .github/workflows/akf-gate.yml && git commit -m "ci: enable akf pre-flight gate"
+name: Ascend Triton Pre-Flight Gate (akf)
+
+on:
+  pull_request:
+    paths:
+      - "**/*.py"
+      - ".akf-baseline.json"
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write  # required only for upload-sarif Code Scanning annotations
+
+jobs:
+  akf-triton-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 5-line drop-in gate: blocks any NEW 910C P0 defect not in .akf-baseline.json
+      - uses: zabr1314/ascend-kernel-forge@v0.9.4
+        with:
+          path: .
+          exclude: tests,benchmarks
+          baseline: .akf-baseline.json
+          sarif-file: akf-results.sarif
+
+      # Optional: publish inline PR diff annotations to GitHub Security / Code Scanning
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always() && hashFiles('akf-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: akf-results.sarif
+          category: ascend-kernel-forge

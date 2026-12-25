@@ -1,0 +1,54 @@
+# Drop-in GitCode / AtomGit / GitLab-compatible CI gate for Ascend Triton repositories (v0.9.4).
+# Zero NPU card-hours, zero PyPI installs, 100% air-gap / intranet runner compatible.
+#
+# Two modes:
+#   1. Connected GitCode/AtomGit runner: clones pinned tag v0.9.4 from GitCode mirror.
+#   2. Strict air-gapped intranet runner: set AKF_SRC_DIR=/opt/ascend-kernel-forge/src (0 network calls).
+stages:
+  - lint
+
+akf_ascend_triton_gate:
+  stage: lint
+  image: python:3.12-slim
+  variables:
+    AKF_REPO_URL: "https://gitcode.com/gcw_jEmkCup3/ascend-kernel-forge.git"
+    AKF_REF: "v0.9.4"
+    # Pre-set AKF_SRC_DIR in air-gapped intranet runners to skip git clone completely.
+    AKF_SRC_DIR: ""
+    INPUT_PATH: "."
+    INPUT_EXCLUDE: "tests,benchmarks"
+    INPUT_BASELINE: ".akf-baseline.json"
+    INPUT_STRICT: "false"
+    INPUT_FORMAT: "md"
+    INPUT_SARIF_FILE: "akf-results.sarif"
+    INPUT_JSON_FILE: "akf-results.json"
+    INPUT_FAIL_ON_ERROR: "true"
+  script:
+    - |
+      set -euo pipefail
+      AKF_CLONE_DIR=""
+      cleanup() {
+        if [ -n "${AKF_CLONE_DIR}" ] && [ -d "${AKF_CLONE_DIR}" ]; then
+          rm -rf "${AKF_CLONE_DIR}"
+        fi
+      }
+      trap cleanup EXIT
+      if [ -n "${AKF_SRC_DIR:-}" ]; then
+        SRC_DIR="${AKF_SRC_DIR}"
+      else
+        AKF_CLONE_DIR="$(mktemp -d)"
+        git clone --depth 1 --branch "${AKF_REF:-v0.9.4}" "${AKF_REPO_URL:-https://gitcode.com/gcw_jEmkCup3/ascend-kernel-forge.git}" "${AKF_CLONE_DIR}/akf"
+        SRC_DIR="${AKF_CLONE_DIR}/akf/src"
+      fi
+      # Omit INPUT_BASELINE automatically if repo has not committed a baseline file yet
+      if [ -n "${INPUT_BASELINE:-}" ] && [ ! -f "${INPUT_BASELINE}" ]; then
+        echo "INFO: Baseline '${INPUT_BASELINE}' not found; running full scan without baseline."
+        unset INPUT_BASELINE
+      fi
+      PYTHONPATH="${SRC_DIR}${PYTHONPATH:+:$PYTHONPATH}" python3 -m ascend_kernel_forge.ci_gate
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - akf-results.sarif
+      - akf-results.json

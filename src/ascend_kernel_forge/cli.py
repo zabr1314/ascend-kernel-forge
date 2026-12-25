@@ -146,6 +146,9 @@ def cmd_lint_triton(args: argparse.Namespace) -> int:
 
 
 def cmd_scan_repo(args: argparse.Namespace) -> int:
+    if args.max_findings < 0:
+        print("ERROR: --max-findings must be >= 0", file=sys.stderr)
+        return 2
     try:
         rep = scan_repository(
             args.path,
@@ -158,30 +161,47 @@ def cmd_scan_repo(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    if args.write_baseline:
-        write_baseline(rep, args.write_baseline)
-
-    if args.format == "json":
-        rendered = json.dumps(rep.to_dict(), indent=2, ensure_ascii=False)
-    elif args.format == "sarif":
-        rendered = json.dumps(rep.to_sarif(), indent=2, ensure_ascii=False)
-    elif args.format == "md":
-        rendered = rep.format_markdown(max_findings=args.max_findings)
-    else:
-        rendered = rep.format_text(max_findings=args.max_findings)
-
-    if args.output:
-        out_path = pathlib.Path(args.output)
+    def _write_text_file(path_str: str, content: str) -> None:
+        out_path = pathlib.Path(path_str)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(rendered if rendered.endswith("\n") else rendered + "\n", encoding="utf-8")
-        print(
-            f"Wrote {args.format} scan report to {out_path} "
-            f"(ok={rep.ok}, files={rep.files_scanned}, kernels={rep.kernels_scanned}, "
-            f"errors={len(rep.errors)}, warnings={len(rep.warnings)}, suppressed={len(rep.suppressed_findings)}, "
-            f"elapsed={rep.elapsed_seconds:.2f}s)"
-        )
-    else:
-        print(rendered, end="" if rendered.endswith("\n") else "\n")
+        out_path.write_text(content if content.endswith("\n") else content + "\n", encoding="utf-8")
+
+    try:
+        if args.write_baseline:
+            write_baseline(rep, args.write_baseline)
+        if args.sarif_out:
+            _write_text_file(args.sarif_out, json.dumps(rep.to_sarif(), indent=2, ensure_ascii=False))
+        if args.json_out:
+            _write_text_file(args.json_out, json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
+        if args.summary_out:
+            summary_md = rep.format_markdown(max_findings=args.max_findings)
+            sum_path = pathlib.Path(args.summary_out)
+            sum_path.parent.mkdir(parents=True, exist_ok=True)
+            with sum_path.open("a", encoding="utf-8") as fh:
+                fh.write(summary_md if summary_md.endswith("\n") else summary_md + "\n")
+
+        if args.format == "json":
+            rendered = json.dumps(rep.to_dict(), indent=2, ensure_ascii=False)
+        elif args.format == "sarif":
+            rendered = json.dumps(rep.to_sarif(), indent=2, ensure_ascii=False)
+        elif args.format == "md":
+            rendered = rep.format_markdown(max_findings=args.max_findings)
+        else:
+            rendered = rep.format_text(max_findings=args.max_findings)
+
+        if args.output:
+            _write_text_file(args.output, rendered)
+            print(
+                f"Wrote {args.format} scan report to {args.output} "
+                f"(ok={rep.ok}, files={rep.files_scanned}, kernels={rep.kernels_scanned}, "
+                f"errors={len(rep.errors)}, warnings={len(rep.warnings)}, suppressed={len(rep.suppressed_findings)}, "
+                f"elapsed={rep.elapsed_seconds:.2f}s)"
+            )
+        else:
+            print(rendered, end="" if rendered.endswith("\n") else "\n")
+    except OSError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     return 0 if rep.ok else 1
 
 
@@ -356,6 +376,9 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--write-baseline", default=None, help="Write deterministic baseline JSON of all findings for future incremental scans")
     p_scan.add_argument("--format", choices=["md", "json", "sarif", "text"], default="md", help="Output report format (default: md)")
     p_scan.add_argument("--output", default=None, help="Optional file path to write the formatted report")
+    p_scan.add_argument("--sarif-out", default=None, help="Optional file path to emit SARIF v2.1.0 in the same scan pass")
+    p_scan.add_argument("--json-out", default=None, help="Optional file path to emit machine-readable JSON in the same scan pass")
+    p_scan.add_argument("--summary-out", default=None, help="Optional file path to append Markdown summary (e.g. $GITHUB_STEP_SUMMARY)")
     p_scan.add_argument("--strict", action="store_true", help="Fail with exit code 1 on new warnings as well as errors")
     p_scan.add_argument("--max-findings", type=int, default=200, help="Max findings displayed in md/text output (0 = unlimited; default: 200)")
     p_scan.set_defaults(func=cmd_scan_repo)

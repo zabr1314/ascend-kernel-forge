@@ -1,4 +1,4 @@
-"""Unit & regression tests for Ascend 910C Triton AST Pre-Flight Linter (`v0.9.3`).
+"""Unit & regression tests for Ascend 910C Triton AST Pre-Flight Linter (`v0.9.4`).
 
 Covers positive (must catch) and negative (must not false-positive) cases for all 9 static rules
 covering 8 live-verified Ascend 910C/910B (`Ascend910_9362`, CANN 9.0.0, Triton 3.2.0) silicon laws:
@@ -1616,6 +1616,65 @@ def clean_block_ptr_and_annassign(k_cache, b_cache, c_cache, M, N, K, HEADS: tl.
 """
     r_p2 = lint_ascend_triton_source(clean_p2, strict=True)
     assert r_p2.ok and len(r_p2.findings) == 0, r_p2.format_text()
+
+
+def test_v094_gathered_index_bounds_not_arange_fp_and_true_masks():
+    # Real-world Ascend/sglang FP fix (`a3_moe_prep_fused.py:93`, `a3_verify_fusion.py:50`):
+    # Data-dependent indices loaded from memory (`tl.load(...).to(tl.int32)`) or selected via
+    # `tl.where(off < j, loaded_a, loaded_b)` are NOT contiguous `tl.arange` lane ranges, so mandatory
+    # range guards `(mapped_id >= 0) & (mapped_id < num_experts)` / `(tok >= 0) & (tok < vocab)` MUST NOT FP!
+    clean_gathered_bounds = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def gathered_bounds_guard_kernel(
+    all_phy_ptr, count_buf_ptr, ids_ptr, hist_ptr, mapping_ptr, out_ptr,
+    num_phy_experts, vocab, all_phy_stride, WIDTH: tl.constexpr = 8, TILE: tl.constexpr = 16,
+):
+    row = tl.program_id(0).to(tl.int64)
+    off = tl.arange(0, TILE)
+    mask = off < WIDTH
+    raw_id = tl.load(ids_ptr + row * WIDTH + off, mask=mask, other=0).to(tl.int32)
+    mapped_id = tl.load(all_phy_ptr + raw_id * all_phy_stride + off, mask=mask, other=0).to(tl.int32)
+    cnt_mask = mask & (mapped_id >= 0) & (mapped_id < num_phy_experts)
+    tl.atomic_add(count_buf_ptr + mapped_id, 1, mask=cnt_mask)
+
+    prior = tl.load(hist_ptr + off, mask=off < 3, other=0).to(tl.int32)
+    tok = tl.where(off < 2, prior, raw_id.to(tl.int32))
+    tok = tl.where(tok < 0, tok + vocab, tok)
+    comp = tl.load(mapping_ptr + tok, mask=(tok >= 0) & (tok < vocab), other=0)
+    tl.store(out_ptr + row * TILE + off, comp, mask=mask)
+"""
+    r_clean = lint_ascend_triton_source(clean_gathered_bounds, strict=True)
+    assert r_clean.ok and len(r_clean.findings) == 0, r_clean.format_text()
+
+    # Adversarial check: real contiguous `tl.arange` masks (including `.to(tl.int64)` & `tl.where(cond, offs, 0)`)
+    # plus `row * 32768` (`ascend_dsv4_backend.py:420`) MUST STILL FIRE!
+    real_bugs = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def real_arange_and_32k_bugs(src_ptr, dst_ptr, lo, hi, WIDTH: tl.constexpr = 64):
+    row = tl.program_id(0)
+    offs = tl.arange(0, WIDTH)
+    # Bug 1: direct mid-block contiguous range mask (`a3_verify_fusion.py:38` / `dspark_attn_metadata.py:376`)
+    x = tl.load(src_ptr + tl.cast(row, tl.int64) * WIDTH + offs, mask=(offs >= lo) & (offs < hi), other=0)
+    # Bug 2: `.to(tl.int64)` cast of contiguous `offs` still carries arange
+    offs64 = offs.to(tl.int64)
+    y = tl.load(src_ptr + tl.cast(row, tl.int64) * WIDTH + offs64, mask=(offs64 >= lo) & (offs64 < hi), other=0)
+    # Bug 3: `tl.where(cond, offs, 0)` value branch carries arange
+    sel = tl.where(offs < WIDTH, offs, 0)
+    z = tl.load(src_ptr + tl.cast(row, tl.int64) * WIDTH + sel, mask=(sel >= lo) & (sel < hi), other=0)
+    # Bug 4: `row * 32768` int32 overflow at rows >= 65536 (`ascend_dsv4_backend.py:420`)
+    tl.store(dst_ptr + row * 32768 + offs, x + y + z)
+"""
+    r_bad = lint_ascend_triton_source(real_bugs)
+    mask_errs = [f for f in r_bad.errors if f.rule_id == "A910C_TWO_SIDED_MASK_507035"]
+    i32_errs = [f for f in r_bad.errors if f.rule_id == "ASCEND-INT32-LONGCTX"]
+    assert len(mask_errs) == 3, r_bad.format_text()
+    assert len(i32_errs) >= 1, r_bad.format_text()
 
 
 if __name__ == "__main__":

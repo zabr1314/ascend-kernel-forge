@@ -1,0 +1,132 @@
+name: "AscendKernelForge Pre-Flight Gate"
+description: >-
+  Zero-GPU, pure-Python static AST pre-flight scanner for Huawei Ascend Triton
+  kernels (910B/910C/A3) with SARIF v2.1.0 output and --baseline PR regression gating.
+author: "Yulin Hong"
+
+branding:
+  icon: "shield"
+  color: "orange"
+
+inputs:
+  path:
+    description: "Target repository, directory, or .py file to scan."
+    required: false
+    default: "."
+  target:
+    description: "Ascend linter target profile."
+    required: false
+    default: "ascend-910c-triton"
+  exclude:
+    description: "Comma- or newline-separated directory/glob exclusions (e.g. tests,benchmarks)."
+    required: false
+    default: ""
+  baseline:
+    description: "Optional path to an akf baseline JSON file for incremental PR regression gating."
+    required: false
+    default: ""
+  write-baseline:
+    description: "Optional path to write a deterministic baseline JSON snapshot of all findings."
+    required: false
+    default: ""
+  strict:
+    description: "Fail on new warnings in addition to errors ('true' or 'false')."
+    required: false
+    default: "false"
+  format:
+    description: "Console report format: md, text, json, or sarif."
+    required: false
+    default: "md"
+  sarif-file:
+    description: "Optional output path for a SARIF v2.1.0 report (for GitHub Code Scanning)."
+    required: false
+    default: ""
+  json-file:
+    description: "Optional output path for a machine-readable JSON report."
+    required: false
+    default: ""
+  max-findings:
+    description: "Maximum findings rendered in md/text console and step summary (0 = unlimited)."
+    required: false
+    default: "100"
+  fail-on-error:
+    description: "Exit with code 1 when new un-baselined blocking findings are detected ('true' or 'false')."
+    required: false
+    default: "true"
+  step-summary:
+    description: "Append Markdown scan summary to GITHUB_STEP_SUMMARY ('true' or 'false')."
+    required: false
+    default: "true"
+  python-version:
+    description: "Python version installed when skip-setup-python is 'false'."
+    required: false
+    default: "3.12"
+  skip-setup-python:
+    description: "Skip actions/setup-python for air-gapped or self-hosted runners with pre-installed python3."
+    required: false
+    default: "false"
+  python-bin:
+    description: "Python 3.10+ executable name or path."
+    required: false
+    default: "python3"
+
+outputs:
+  ok:
+    description: "'true' if no un-baselined blocking findings were found, else 'false'."
+    value: ${{ steps.scan.outputs.ok }}
+  files-scanned:
+    description: "Number of Python source files scanned."
+    value: ${{ steps.scan.outputs.files-scanned }}
+  kernels-scanned:
+    description: "Number of @triton.jit kernels analyzed."
+    value: ${{ steps.scan.outputs.kernels-scanned }}
+  error-count:
+    description: "Number of new (un-baselined) error findings."
+    value: ${{ steps.scan.outputs.error-count }}
+  warning-count:
+    description: "Number of new (un-baselined) warning findings."
+    value: ${{ steps.scan.outputs.warning-count }}
+  suppressed-count:
+    description: "Number of findings suppressed by the provided baseline."
+    value: ${{ steps.scan.outputs.suppressed-count }}
+  sarif-file:
+    description: "Path to the emitted SARIF v2.1.0 report (empty if disabled)."
+    value: ${{ steps.scan.outputs.sarif-file }}
+  json-file:
+    description: "Path to the emitted JSON report (empty if disabled)."
+    value: ${{ steps.scan.outputs.json-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python (skipped in air-gapped mode)
+      if: inputs.skip-setup-python != 'true'
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Run AscendKernelForge static pre-flight gate (pure stdlib, 0 pip installs)
+      id: scan
+      shell: bash
+      env:
+        AKF_ACTION_SRC: ${{ github.action_path }}/src
+        AKF_PYTHON_BIN: ${{ inputs.python-bin }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_WRITE_BASELINE: ${{ inputs.write-baseline }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_JSON_FILE: ${{ inputs.json-file }}
+        INPUT_MAX_FINDINGS: ${{ inputs.max-findings }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        INPUT_STEP_SUMMARY: ${{ inputs.step-summary }}
+      run: |
+        PY_BIN="${AKF_PYTHON_BIN:-python3}"
+        if ! command -v "$PY_BIN" >/dev/null 2>&1; then
+          echo "ERROR: Python interpreter '$PY_BIN' not found in PATH" >&2
+          exit 2
+        fi
+        PYTHONPATH="${AKF_ACTION_SRC}${PYTHONPATH:+:$PYTHONPATH}" exec "$PY_BIN" -m ascend_kernel_forge.ci_gate

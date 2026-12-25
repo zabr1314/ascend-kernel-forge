@@ -31,9 +31,21 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
+
+
+def _require_numpy() -> Any:
+    try:
+        import numpy as np
+    except ImportError as exc:
+        raise RuntimeError(
+            "NumPy is required for live numerical sandbox execution (`pip install ascend-kernel-forge`). "
+            "Pure-Python static linting/scanning (`akf lint-triton`, `akf scan-repo`, `ci_gate`) requires no external dependencies."
+        ) from exc
+    return np
 
 _ALLOWED_EXACT_ENV = {
     "PATH",
@@ -321,8 +333,9 @@ _ALLOWED_NUMERIC_DTYPES = {
 }
 
 
-def _shape_nbytes(shape_raw: Any, dtype_str: Any) -> tuple[tuple[int, ...], np.dtype[Any], int]:
+def _shape_nbytes(shape_raw: Any, dtype_str: Any) -> tuple[tuple[int, ...], Any, int]:
     """Validate untrusted IPC shape + dtype against strict numeric allowlist before `frombuffer`."""
+    np = _require_numpy()
     if not isinstance(dtype_str, str) or dtype_str not in _ALLOWED_NUMERIC_DTYPES:
         raise ValueError(f"Disallowed or invalid sandbox IPC dtype: {dtype_str!r}")
     if not isinstance(shape_raw, list) or len(shape_raw) > 8:
@@ -494,6 +507,7 @@ while True:
 
 def _reference_row_quant_parent(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Golden FP32 dynamic per-row INT8 quantization reference (held strictly in parent)."""
+    np = _require_numpy()
     row_max = np.max(np.abs(x), axis=-1, keepdims=True)
     scale = row_max / 127.0
     inv_scale = np.where(row_max > 0.0, 127.0 / np.where(row_max > 0.0, row_max, 1.0), 0.0)
@@ -514,6 +528,7 @@ def run_guarded_kernel_subprocess(
     Parent holds all inputs, golden reference math, SHA-256 input immutability checks,
     all-zero-row check, multi-shape sweep, and 50x same-pointer mutated replays.
     """
+    np = _require_numpy()
     numpy_parent = str(pathlib.Path(np.__file__).resolve().parents[1])
     with tempfile.TemporaryDirectory(prefix="akf_ksbx_") as tmpdir:
         tmp = pathlib.Path(tmpdir)
@@ -729,6 +744,7 @@ def run_ml_candidate_in_oracle_sandbox(
     and sends ONLY `(params, grads, lr, step_idx)` over zero-pickle binary IPC, then
     evaluates the returned `params` against its private `w_star`.
     """
+    np = _require_numpy()
     numpy_parent = str(pathlib.Path(np.__file__).resolve().parents[1])
     d_trunk, d_head = 64, 32
     eig_trunk = np.geomspace(1.0, 25.0, d_trunk)

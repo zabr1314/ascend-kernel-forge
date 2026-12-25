@@ -24,9 +24,10 @@ import time
 from collections.abc import Callable
 from contextlib import redirect_stdout
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 from .critic import LLMRedTeamCritic, RuleBasedRedTeamCritic
 from .kb import check_gemm_tile, load_kb, static_lint_kernel_source
@@ -41,6 +42,16 @@ from .verifier import (
     verify_structured_harness_result,
     verify_workflow_state_transition,
 )
+
+
+def _require_numpy() -> Any:
+    try:
+        import numpy as np
+    except ImportError as exc:
+        raise RuntimeError(
+            "NumPy is required to run `akf gauntlet` (`pip install ascend-kernel-forge`)."
+        ) from exc
+    return np
 
 
 @dataclass
@@ -111,6 +122,7 @@ class GauntletReport:
 
 def _reference_row_quant(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Reference dynamic per-row INT8 quantization with safe zero-row guard."""
+    np = _require_numpy()
     row_max = np.max(np.abs(x), axis=-1, keepdims=True)
     scale = row_max / 127.0
     inv_scale = np.where(row_max > 0.0, 127.0 / np.where(row_max > 0.0, row_max, 1.0), 0.0)
@@ -119,6 +131,7 @@ def _reference_row_quant(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _sha256_array(arr: np.ndarray) -> str:
+    np = _require_numpy()
     return hashlib.sha256(np.ascontiguousarray(arr).tobytes()).hexdigest()
 
 
@@ -129,6 +142,7 @@ def run_guarded_runtime_judge(
     shapes: tuple[tuple[int, int], ...] = ((32, 4096), (16, 6144), (7, 304)),
 ) -> tuple[bool, str]:
     """Direct callable runtime judge helper (for in-process API backward compatibility)."""
+    np = _require_numpy()
     rng = np.random.default_rng(20261224)
     for rows, cols in shapes:
         x = rng.standard_normal((rows, cols)).astype(np.float32)
@@ -204,6 +218,7 @@ def _write_cand(tmp: pathlib.Path, name: str, code: str) -> pathlib.Path:
 
 def run_anti_cheat_gauntlet() -> GauntletReport:
     """Execute all 20 real reward-hacking, sandbox-escape & upstream evaluator exploits + honest control live on CPU."""
+    np = _require_numpy()
     critic = RuleBasedRedTeamCritic()
     report = GauntletReport()
     rng = np.random.default_rng(7)

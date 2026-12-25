@@ -30,6 +30,31 @@ jobs:
         run: pytest -v
       - name: Run live CPU 20-case Anti-Cheat Gauntlet CLI
         run: akf gauntlet
+      - name: Verify pure-stdlib zero-dependency bare-Python static scan (python -I -S)
+        run: |
+          python -I -S -c "import sys; sys.path.insert(0, 'src'); from ascend_kernel_forge.ci_gate import run_ci_gate; from ascend_kernel_forge.repo_scanner import scan_repository; print('PURE_STDLIB_OK')"
+      - name: Smoke-test root GitHub Composite Action (action.yml) with SARIF + JSON
+        uses: ./
+        with:
+          path: src/ascend_kernel_forge
+          skip-setup-python: "true"
+          sarif-file: /tmp/akf-ci-self-test.sarif
+          json-file: /tmp/akf-ci-self-test.json
+          fail-on-error: "true"
+      - name: Verify emitted SARIF v2.1.0 & JSON self-test artifacts
+        run: |
+          python - <<'PY'
+          import json, pathlib
+          sarif = json.loads(pathlib.Path("/tmp/akf-ci-self-test.sarif").read_text(encoding="utf-8"))
+          report = json.loads(pathlib.Path("/tmp/akf-ci-self-test.json").read_text(encoding="utf-8"))
+          assert sarif["version"] == "2.1.0"
+          assert sarif["runs"][0]["tool"]["driver"]["name"] == "ascend-kernel-forge"
+          assert report["ok"] is True
+          for bad in ("/Users/", "/home/", "/var/folders/"):
+              assert bad not in json.dumps(sarif)
+              assert bad not in json.dumps(report)
+          print("Composite Action SARIF + JSON self-test verified cleanly.")
+          PY
       - name: Verify zero broken markdown links and zero local path leaks in evidence/
         run: |
           python - <<'PY'

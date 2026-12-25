@@ -1,4 +1,4 @@
-"""Static AST Pre-Flight Linter for Huawei Ascend 910C Triton Kernels (`v0.9.3`).
+"""Static AST Pre-Flight Linter for Huawei Ascend 910C Triton Kernels (`v0.9.4`).
 
 Catches 9 static patterns covering 8 live-silicon / LLM-verified failure & performance laws
 discovered on Huawei Ascend 910C (`Ascend910_9362`, CANN 9.0.0, Triton 3.2.0) & Ascend 910B
@@ -1450,12 +1450,36 @@ class _TritonKernelAnalyzer:
         return False
 
     def _expr_has_arange(self, node: ast.AST, st: _KernelState) -> bool:
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Name) and sub.id in st.arange_vars:
+        """True if `node` carries a contiguous `tl.arange(...)` lane coordinate.
+
+        Does NOT descend into memory loads (`tl.load`), reductions (`tl.sum`/`max`/`min`/`argmax`/`argmin`/`dot`),
+        atomics, or the boolean condition of `tl.where(cond, x, y)` so data-dependent gathered indices like
+        `mapped_id = tl.load(...).to(tl.int32)` or `tok = tl.where(off < j, prior, current)` are never
+        misclassified as contiguous `tl.arange` lane ranges (preventing false `A910C_TWO_SIDED_MASK_507035`
+        fires on mandatory bounds guards such as `(mapped_id >= 0) & (mapped_id < num_phy_experts)`).
+        """
+        if isinstance(node, ast.Name):
+            return node.id in st.arange_vars
+        if isinstance(node, ast.Call):
+            op = _resolve_tl_call(node, self.tl_aliases, self.direct_tl_funcs)
+            if op == "arange":
                 return True
-            if isinstance(sub, ast.Call) and _resolve_tl_call(sub, self.tl_aliases, self.direct_tl_funcs) == "arange":
+            if op in ("load", "sum", "max", "min", "argmax", "argmin", "dot", *_ATOMIC_OPS):
+                return False
+            if op == "where":
+                x_arg = _kw_or_pos(node, "x", 1)
+                y_arg = _kw_or_pos(node, "y", 2)
+                return (x_arg is not None and self._expr_has_arange(x_arg, st)) or (
+                    y_arg is not None and self._expr_has_arange(y_arg, st)
+                )
+            if isinstance(node.func, ast.Attribute) and self._expr_has_arange(node.func.value, st):
                 return True
-        return False
+            return any(self._expr_has_arange(a, st) for a in node.args) or any(
+                self._expr_has_arange(kw.value, st) for kw in node.keywords
+            )
+        if isinstance(node, ast.Compare):
+            return False
+        return any(self._expr_has_arange(child, st) for child in ast.iter_child_nodes(node))
 
     def _is_to_cast(self, node: ast.AST) -> tuple[ast.AST, ast.AST] | None:
         """If `node` is `expr.to(dtype)` or `tl.cast(expr, dtype)`, return `(expr, dtype_node)`."""

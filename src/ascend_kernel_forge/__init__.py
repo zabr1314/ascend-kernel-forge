@@ -1,5 +1,6 @@
 """KernelForge / AscendKernelForge: Multi-backend verifiable AI-for-Systems evolution engine."""
 
+from .ci_gate import run_ci_gate
 from .critic import CriticVerdict, LLMRedTeamCritic, RuleBasedRedTeamCritic
 from .diagnoser import DiagnosticFinding, DiagnosticReport, diagnose_failure, diagnose_timeline
 from .evolver import (
@@ -143,6 +144,7 @@ __all__ = [
     "load_kb",
     "parse_benchmark_log",
     "run_anti_cheat_gauntlet",
+    "run_ci_gate",
     "run_contract_check_in_sandbox",
     "run_guarded_kernel_subprocess",
     "run_guarded_runtime_judge",
