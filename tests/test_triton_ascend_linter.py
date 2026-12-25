@@ -1,4 +1,4 @@
-"""Unit & regression tests for Ascend 910C Triton AST Pre-Flight Linter (`v0.9.1`).
+"""Unit & regression tests for Ascend 910C Triton AST Pre-Flight Linter (`v0.9.2`).
 
 Covers positive (must catch) and negative (must not false-positive) cases for all 9 static rules
 covering 8 live-verified Ascend 910C/910B (`Ascend910_9362`, CANN 9.0.0, Triton 3.2.0) silicon laws:
@@ -1148,6 +1148,211 @@ def bad_expand_dims(src_ptr, dst_ptr, N, H: tl.constexpr = 2, V: tl.constexpr = 
     assert [f.code for f in d_ub2.findings] == ["TRITON_UB_OVERFLOW"], [f.code for f in d_ub2.findings]
     d_507 = diagnose_failure("EZ9999: vec error info: 0xd000000fb errcode:(0, 0x10000, 0) 507035 ADDR_MISALIGN")
     assert [f.code for f in d_507.findings] == ["A910C_ADDR_MISALIGN_507035"], [f.code for f in d_507.findings]
+
+
+def test_v092_autotune_false_positives_and_upstream_true_positives():
+    # FP-1 + FP-2 (sgl-kernel-npu `rmsnorm_split.py:67,75,154`):
+    # Multi-config `@triton.autotune` sweeps containing valid UB-safe (<= 192 KiB) configs AND
+    # valid >= 32B contiguous column write configs MUST pass `--strict` with 0 errors and 0 warnings!
+    rmsnorm_split_mirror = """
+import torch
+import triton
+import triton.language as tl
+
+@triton.autotune(
+    configs=[
+        triton.Config({"block_l": 256, "block_c": 256}),
+        triton.Config({"block_l": 128, "block_c": 256}),
+        triton.Config({"block_l": 128, "block_c": 128}),
+        triton.Config({"block_l": 64, "block_c": 128}),
+        triton.Config({"block_l": 64, "block_c": 64}),
+        triton.Config({"block_l": 32, "block_c": 32}),
+    ],
+    key=["num_tokens", "hidden_size"],
+)
+@triton.jit
+def fused_rsqrt_mul_kernel(
+    x_ptr, variance_ptr, weight_ptr, eps, output_ptr,
+    num_tokens, hidden_size,
+    block_l: tl.constexpr, block_c: tl.constexpr, kernel_num: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    row_tasks = tl.cdiv(num_tokens, block_l)
+    col_tasks = tl.cdiv(hidden_size, block_c)
+    total_tasks = row_tasks * col_tasks
+    for task_id in range(pid, total_tasks, kernel_num):
+        row_pid = task_id // col_tasks
+        col_pid = task_id % col_tasks
+        token_offsets = row_pid * block_l + tl.arange(0, block_l)
+        dim_offsets = col_pid * block_c + tl.arange(0, block_c)
+        offset = token_offsets[:, None] * hidden_size + dim_offsets[None, :]
+        mask = (token_offsets < num_tokens)[:, None] & (dim_offsets < hidden_size)[None, :]
+        x = tl.load(x_ptr + offset, mask=mask, other=0.0)
+        variance = tl.load(variance_ptr + token_offsets[:, None], mask=(token_offsets < num_tokens)[:, None], other=0.0)
+        weight = tl.load(weight_ptr + dim_offsets, mask=dim_offsets < hidden_size, other=0.0)
+        output = x * tl.math.rsqrt(variance + eps) * weight
+        tl.store(output_ptr + offset, output, mask=mask)
+
+@triton.autotune(
+    configs=[
+        triton.Config({"block_l": 96}),
+        triton.Config({"block_l": 64}),
+        triton.Config({"block_l": 32}),
+        triton.Config({"block_l": 16}),
+        triton.Config({"block_l": 8}),
+        triton.Config({"block_l": 4}),
+        triton.Config({"block_l": 2}),
+        triton.Config({"block_l": 1}),
+    ],
+    key=["num_tokens"],
+)
+@triton.jit
+def fused_variance_kernel(
+    x_ptr, output_ptr, num_tokens,
+    hidden_size: tl.constexpr, block_l: tl.constexpr, kernel_num: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    total_tasks = tl.cdiv(num_tokens, block_l)
+    for task_id in range(pid, total_tasks, kernel_num):
+        token_offsets = task_id * block_l + tl.arange(0, block_l)
+        dim_offsets = tl.arange(0, hidden_size)
+        offset = token_offsets[:, None] * hidden_size + dim_offsets[None, :]
+        mask_out = token_offsets[:, None] < num_tokens
+        mask = mask_out & (dim_offsets[None, :] < hidden_size)
+        x = tl.load(x_ptr + offset, mask=mask, other=0.0)
+        variance = tl.sum(x * x, axis=1) / hidden_size
+        tl.store(output_ptr + token_offsets[:, None], variance[:, None], mask=mask_out)
+"""
+    r_rms = lint_ascend_triton_source(rmsnorm_split_mirror, strict=True)
+    assert r_rms.ok and len(r_rms.findings) == 0, r_rms.format_text()
+
+    # Negative-check on broken autotune: when EVERY autotune config overflows UB OR EVERY autotune config
+    # writes < 32B across strided cores, BOTH MUST still be caught as errors!
+    broken_autotune = """
+import triton
+import triton.language as tl
+
+@triton.autotune(
+    configs=[
+        triton.Config({"BM": 256, "BN": 256}),
+        triton.Config({"BM": 256, "BN": 512}),
+    ],
+    key=["N"],
+)
+@triton.jit
+def all_overflow_autotune(x_ptr, out_ptr, N, BM: tl.constexpr, BN: tl.constexpr):
+    r = tl.arange(0, BM)
+    c = tl.arange(0, BN)
+    for i in range(N):
+        x = tl.load(x_ptr + r[:, None] * BN + c[None, :]).to(tl.float32)
+        tl.store(out_ptr + r[:, None] * BN + c[None, :], x)
+
+@triton.autotune(
+    configs=[
+        triton.Config({"H": 4}),
+        triton.Config({"H": 8}),
+    ],
+    key=["N"],
+)
+@triton.jit
+def all_sub32_autotune(out_ptr, N, rows_per_core, H: tl.constexpr):
+    hs = tl.arange(0, H)
+    vals = tl.full((H,), 1.0, dtype=tl.float16)
+    for offset in range(rows_per_core):
+        tok = tl.program_id(0) + offset * tl.num_programs(0)
+        if tok < N:
+            tl.store(out_ptr + tl.cast(tok, tl.int64) * H + hs, vals)
+"""
+    r_ba = lint_ascend_triton_source(broken_autotune)
+    assert any(f.rule_id == "ASCEND-UB-OVERFLOW" and f.severity == "error" for f in r_ba.findings), r_ba.format_text()
+    assert any(f.rule_id == "ASCEND-CROSS-CORE-WRITE" and f.severity == "error" for f in r_ba.findings), r_ba.format_text()
+
+    # Upstream real true-positive preservation mirrors:
+    # (1) FlagGems `_ascend/ops/scatter_add.py`: int64 vector scatter offset in `tl.atomic_add`
+    # (2) sgl-kernel-npu `sinks_attention.py` / `causal_conv1d_update.py`: two-sided range mask `507035`
+    # (3) FlagGems `_ascend/ops/groupnorm.py`: autotuned `BLOCK_SUB_HW_SIZE=16384` runtime `scf.if` 64 KiB yield
+    upstream_tps = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def scatter_add_i64_tp(out_ptr, idx_ptr, src_ptr, n, BLOCK: tl.constexpr = 256):
+    pid = tl.program_id(0).to(tl.int64)
+    offs = pid * BLOCK + tl.arange(0, BLOCK)
+    mask = offs < n
+    dst_off = tl.zeros([BLOCK], dtype=tl.int64) + tl.load(idx_ptr + offs, mask=mask, other=0).to(tl.int64)
+    val = tl.load(src_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+    tl.atomic_add(out_ptr + dst_off, val, mask=mask)
+
+@triton.jit
+def two_sided_conv_tp(x_ptr, out_ptr, lo, hi, BLOCK: tl.constexpr = 128):
+    idx = tl.arange(0, BLOCK)
+    m = (idx >= lo) & (idx < hi)
+    v = tl.load(x_ptr + idx, mask=m, other=0.0)
+    tl.store(out_ptr + idx, v, mask=m)
+
+@triton.autotune(
+    configs=[
+        triton.Config({"BLOCK_SUB_HW_SIZE": 32}),
+        triton.Config({"BLOCK_SUB_HW_SIZE": 8192}),
+        triton.Config({"BLOCK_SUB_HW_SIZE": 16384}),
+    ],
+    key=["HW"],
+)
+@triton.jit
+def groupnorm_scfif_tp(X, Y, HW, group_size, C, BLOCK_GROUP: tl.constexpr, BLOCK_SUB_HW_SIZE: tl.constexpr):
+    pid = tl.program_id(0).to(tl.int64)
+    for hw_start in range(0, HW, BLOCK_SUB_HW_SIZE):
+        hw_offsets = hw_start + tl.arange(0, BLOCK_SUB_HW_SIZE)
+        hw_mask = hw_offsets < HW
+        for c_idx in range(BLOCK_GROUP):
+            if c_idx < group_size:
+                base_offset = pid * HW + hw_offsets
+                X_vals = tl.load(X + base_offset, mask=hw_mask, other=0.0).to(tl.float32)
+                tl.store(Y + base_offset, X_vals, mask=hw_mask)
+            if c_idx < C:
+                base_offset = pid * HW + hw_offsets
+                X_vals = tl.load(X + base_offset, mask=hw_mask, other=0.0).to(tl.float32)
+                tl.store(Y + base_offset, X_vals, mask=hw_mask)
+"""
+    r_tp = lint_ascend_triton_source(upstream_tps)
+    tp_rules = {f.rule_id for f in r_tp.errors}
+    assert "A910C_INT64_ATOMIC_ADD_LIVELOCK" in tp_rules, r_tp.format_text()
+    assert "A910C_TWO_SIDED_MASK_507035" in tp_rules, r_tp.format_text()
+    assert "ASCEND-SCFIF-UB-YIELD" in tp_rules, r_tp.format_text()
+
+    # P2-2: Default-only call site using unsafe default `BLOCK=4` (8B < 32B) MUST NOT be masked by another
+    # call site passing `BLOCK=64`, and positional constant launch args MUST be resolved!
+    default_and_pos = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def k_def4(out_ptr, N, rows_per_core, BLOCK: tl.constexpr = 4):
+    hs = tl.arange(0, BLOCK)
+    vals = tl.full((BLOCK,), 1.0, dtype=tl.float16)
+    for offset in range(rows_per_core):
+        tok = tl.program_id(0) + offset * tl.num_programs(0)
+        if tok < N:
+            tl.store(out_ptr + tl.cast(tok, tl.int64) * BLOCK + hs, vals)
+
+@triton.jit
+def k_pos_ub(x_ptr, out_ptr, N, BM: tl.constexpr, BN: tl.constexpr):
+    r = tl.arange(0, BM)
+    c = tl.arange(0, BN)
+    for i in range(N):
+        x = tl.load(x_ptr + r[:, None] * BN + c[None, :]).to(tl.float32)
+        tl.store(out_ptr + r[:, None] * BN + c[None, :], x)
+
+def launch_both(x, out, n):
+    k_def4[(4,)](out, n, 1)
+    k_def4[(4,)](out, n, 1, BLOCK=64)
+    k_pos_ub[(4,)](x, out, n, 256, 256)
+"""
+    r_dp = lint_ascend_triton_source(default_and_pos)
+    dp_rules = {f.rule_id for f in r_dp.errors}
+    assert "ASCEND-CROSS-CORE-WRITE" in dp_rules, r_dp.format_text()
+    assert "ASCEND-UB-OVERFLOW" in dp_rules, r_dp.format_text()
 
 
 if __name__ == "__main__":

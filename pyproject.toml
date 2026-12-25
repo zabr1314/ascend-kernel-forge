@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ascend-kernel-forge"
-version = "0.9.1"
+version = "0.9.2"
 description = "KernelForge: Bitter-Lesson multi-agent protocol, drop-in hardware SKILL.md packs, live evolution case studies, and air-gapped anti-cheat verifier across NVIDIA, Huawei Ascend, MetaX, and LLM pretraining."
 readme = "README.md"
 license = { text = "Apache-2.0" }

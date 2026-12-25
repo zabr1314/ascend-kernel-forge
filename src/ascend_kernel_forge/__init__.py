@@ -36,6 +36,15 @@ from .kb import (
     static_lint_kernel_source,
 )
 from .plugins import PLUGIN_REGISTRY, BackendPlugin, get_plugin, list_plugins
+from .repo_scanner import (
+    GitRepoInfo,
+    RepoScanFinding,
+    RepoScanReport,
+    RuleSummary,
+    load_baseline,
+    scan_repository,
+    write_baseline,
+)
 from .runner import ContainerRunner, ContainerSecurityPolicy
 from .sandbox import (
     SandboxExecResult,
@@ -89,6 +98,7 @@ __all__ = [
     "ExploitResult",
     "GauntletReport",
     "GenerationRecord",
+    "GitRepoInfo",
     "HardwareKB",
     "HardwareRunner",
     "LLMClient",
@@ -100,7 +110,10 @@ __all__ = [
     "OpenAICompatibleLLMClient",
     "OperatorSpec",
     "PLUGIN_REGISTRY",
+    "RepoScanFinding",
+    "RepoScanReport",
     "RuleBasedRedTeamCritic",
+    "RuleSummary",
     "SRAMCheckResult",
     "SSHNPURunner",
     "SandboxExecResult",
@@ -126,6 +139,7 @@ __all__ = [
     "lint_ascend_triton_source",
     "list_plugins",
     "load_and_unlink_hmac_key",
+    "load_baseline",
     "load_kb",
     "parse_benchmark_log",
     "run_anti_cheat_gauntlet",
@@ -134,6 +148,7 @@ __all__ = [
     "run_guarded_runtime_judge",
     "run_isolated_python",
     "run_ml_candidate_in_oracle_sandbox",
+    "scan_repository",
     "sign_referee_payload",
     "static_lint_kernel_source",
     "verify_benchmark_log",
@@ -143,5 +158,6 @@ __all__ = [
     "verify_single_op_log",
     "verify_structured_harness_result",
     "verify_workflow_state_transition",
+    "write_baseline",
     "write_signed_referee_json",
 ]

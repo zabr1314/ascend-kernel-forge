@@ -1,4 +1,4 @@
-"""Static AST Pre-Flight Linter for Huawei Ascend 910C Triton Kernels (`v0.9.1`).
+"""Static AST Pre-Flight Linter for Huawei Ascend 910C Triton Kernels (`v0.9.2`).
 
 Catches 9 static patterns covering 8 live-silicon / LLM-verified failure & performance laws
 discovered on Huawei Ascend 910C (`Ascend910_9362`, CANN 9.0.0, Triton 3.2.0) & Ascend 910B
@@ -592,6 +592,17 @@ def _name_hint_dtype_bytes(name: str) -> int | None:
     return None
 
 
+def _extract_ident_names(expr_str: str) -> set[str]:
+    """Return all identifier names referenced in a symbolic dimension string like `BLOCK_K // 2`."""
+    if not expr_str or expr_str == "?":
+        return set()
+    try:
+        tree = ast.parse(expr_str, mode="eval")
+    except SyntaxError:
+        return set()
+    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+
+
 def _collect_autotune_configs(fn: ast.FunctionDef, module_consts: dict[str, int]) -> list[dict[str, int]]:
     """Extract static integer config dicts from `@triton.autotune(configs=[triton.Config({...}), ...])`."""
     out: list[dict[str, int]] = []
@@ -781,7 +792,9 @@ class _TritonKernelAnalyzer:
         self.referenced_tuples = referenced_tuples
         self.total_kernels_in_module = total_kernels_in_module
         self.autotune_configs = _collect_autotune_configs(fn, module_consts)
-        self.param_configs: list[dict[str, int]] = [*self.autotune_configs, *call_configs]
+        self.call_configs = list(call_configs)
+        self.autotune_keys: set[str] = {k for cfg in self.autotune_configs for k in cfg}
+        self.param_configs: list[dict[str, int]] = [*self.autotune_configs, *self.call_configs]
         self.call_param_dtype_bytes = dict(call_param_dtype_bytes)
         self.untiled_pow2_args = untiled_pow2_args
         self.known_consts: dict[str, int] = dict(module_consts)
@@ -837,43 +850,83 @@ class _TritonKernelAnalyzer:
             )
         return False
 
+    def _resolve_shape_in_env(
+        self,
+        dims: tuple[int | None, ...],
+        names: tuple[str, ...],
+        env: dict[str, int],
+    ) -> tuple[int, ...] | None:
+        cur: list[int] = []
+        for d, nm in zip(dims, names):
+            val: int | None = None
+            if nm and nm != "?":
+                if nm in env:
+                    val = env[nm]
+                else:
+                    try:
+                        val = _extract_const_int(ast.parse(nm, mode="eval").body, env)
+                    except Exception:
+                        val = None
+            if val is None:
+                val = d
+            if val is None or val <= 0:
+                return None
+            cur.append(int(val))
+        return tuple(cur)
+
+    def _resolve_shape_config_groups(
+        self,
+        dims: tuple[int | None, ...],
+        names: tuple[str, ...],
+    ) -> tuple[list[list[tuple[int, ...]]], bool]:
+        """Resolve shapes grouped by explicit launch site (`forall call_site, exists autotune_cfg`).
+
+        Returns `(groups, dim_uses_autotune)`.
+        - When `dim_uses_autotune` is True, each group contains the autotune search-space shapes
+          for one explicit launch site (so UB feasibility checks `exists` a fitting config, and
+          cross-core DMA alignment checks `exists` a >= 32B config).
+        - When `dim_uses_autotune` is False, each group is a singleton `[shape]` for one explicit
+          launch site or default configuration (so EVERY launch site must independently pass).
+        """
+        if not dims:
+            return [], False
+        dim_idents: set[str] = set()
+        for nm in names:
+            dim_idents |= _extract_ident_names(nm)
+        dim_uses_autotune = bool(self.autotune_configs) and bool(dim_idents & self.autotune_keys)
+        call_sites: list[dict[str, int]] = self.call_configs if self.call_configs else [{}]
+
+        groups: list[list[tuple[int, ...]]] = []
+        if dim_uses_autotune:
+            for call_cfg in call_sites:
+                grp: list[tuple[int, ...]] = []
+                for auto_cfg in self.autotune_configs:
+                    env = {**self.known_consts, **call_cfg, **auto_cfg}
+                    sh = self._resolve_shape_in_env(dims, names, env)
+                    if sh is not None and sh not in grp:
+                        grp.append(sh)
+                if grp:
+                    groups.append(grp)
+        else:
+            for call_cfg in call_sites:
+                env = {**self.known_consts, **call_cfg}
+                sh = self._resolve_shape_in_env(dims, names, env)
+                if sh is not None:
+                    groups.append([sh])
+        return groups, dim_uses_autotune
+
     def _resolve_shape_configs(
         self,
         dims: tuple[int | None, ...],
         names: tuple[str, ...],
     ) -> list[tuple[int, ...]]:
-        """Evaluate concrete shape tuples across every autotune/launch config without mixing distinct calls."""
-        if not dims:
-            return []
+        """Flat list of all concrete shape tuples across every autotune/launch config without mixing distinct calls."""
+        groups, _ = self._resolve_shape_config_groups(dims, names)
         resolved: list[tuple[int, ...]] = []
-        envs: list[dict[str, int]] = (
-            [{**self.known_consts, **cfg} for cfg in self.param_configs]
-            if self.param_configs
-            else [self.known_consts]
-        )
-        for env in envs:
-            cur: list[int] = []
-            ok = True
-            for d, nm in zip(dims, names):
-                val: int | None = None
-                if nm and nm != "?":
-                    if nm in env:
-                        val = env[nm]
-                    else:
-                        try:
-                            val = _extract_const_int(ast.parse(nm, mode="eval").body, env)
-                        except Exception:
-                            val = None
-                if val is None:
-                    val = d
-                if val is None or val <= 0:
-                    ok = False
-                    break
-                cur.append(int(val))
-            if ok:
-                tup = tuple(cur)
-                if tup not in resolved:
-                    resolved.append(tup)
+        for grp in groups:
+            for sh in grp:
+                if sh not in resolved:
+                    resolved.append(sh)
         return resolved
 
     def _check_scfif_ub_yield(self, if_stmt: ast.If, pre_st: _KernelState) -> None:
@@ -934,17 +987,19 @@ class _TritonKernelAnalyzer:
             c = _extract_const_int(d, self.known_consts)
             if c is not None:
                 self.known_consts[p_name] = c
-        # Populate `known_consts` with keys that have one unambiguous positive value across ALL configs
-        # (and do not overwrite an explicit parameter default when some configs omit the key).
-        if self.param_configs:
+        # Populate `known_consts` with keys that have one unambiguous positive value across ALL explicit
+        # launch sites (never from `@triton.autotune` search spaces, and never overwriting parameter defaults).
+        if self.call_configs:
             key_vals: dict[str, set[int]] = {}
             key_counts: dict[str, int] = {}
-            for cfg in self.param_configs:
+            for cfg in self.call_configs:
                 for k, v in cfg.items():
+                    if k in self.autotune_keys:
+                        continue
                     key_vals.setdefault(k, set()).add(v)
                     key_counts[k] = key_counts.get(k, 0) + 1
             for k, vals in key_vals.items():
-                if len(vals) == 1 and key_counts[k] == len(self.param_configs) and k not in self.known_consts:
+                if len(vals) == 1 and key_counts[k] == len(self.call_configs) and k not in self.known_consts:
                     self.known_consts[k] = next(iter(vals))
 
     def _collect_ptr_params(self) -> set[str]:
@@ -1484,10 +1539,12 @@ class _TritonKernelAnalyzer:
     def _check_ub_budget_on_call(self, call_node: ast.Call, op: str, st: _KernelState) -> None:
         if op in ("zeros", "full"):
             dims, names = self._infer_expr_dims(call_node, st)
-            shapes = self._resolve_shape_configs(dims, names)
-            if shapes:
+            groups, _is_auto = self._resolve_shape_config_groups(dims, names)
+            if groups:
                 elem_b = _dtype_bytes_of_node(self._dtype_of_full_or_zeros(call_node, op)) or 4
-                best_shape = max(shapes, key=lambda sh: math.prod(sh))
+                # For each launch site, check whether at least one autotune config fits (min within group);
+                # take worst across distinct launch sites (max across groups).
+                best_shape = max((min(g, key=math.prod) for g in groups), key=math.prod)
                 buf_bytes = math.prod(best_shape) * elem_b
                 if buf_bytes > _UB_HARD_LIMIT_BYTES:
                     self._emit(
@@ -1530,16 +1587,19 @@ class _TritonKernelAnalyzer:
         elem_b = inferred_b if inferred_b is not None else 4
         dtype_assumed = inferred_b is None
 
-        # Case A: Per-config / per-call resolved tile shapes -> exact byte/bit UB budget check
-        shapes = self._resolve_shape_configs(dims, names)
-        if shapes:
-            best_shape = max(shapes, key=lambda sh: math.prod(sh))
+        # Case A: Per-launch / per-autotune-group resolved tile shapes -> exact byte/bit UB budget check.
+        # Under `@triton.autotune`, Triton skips oversized configs that trigger OutOfResources and picks
+        # a legal smaller config, so we only flag UB overflow when NO legal config exists for a launch site.
+        groups, is_autotuned = self._resolve_shape_config_groups(dims, names)
+        if groups:
+            best_shape = max((min(g, key=math.prod) for g in groups), key=math.prod)
             elems = math.prod(best_shape)
             db_factor = 2 if self._loop_depth > 0 else 1
             payload_bytes = elems * elem_b * db_factor
             offset_bytes = (elems * 4) if len(best_shape) >= 3 else 0
             est_bytes = payload_bytes + offset_bytes
             shape_str = "x".join(str(d) for d in best_shape)
+            auto_note = " (even smallest `@triton.autotune` config overflows)" if is_autotuned else ""
             if est_bytes > _UB_HARD_LIMIT_BYTES:
                 # For 2D loads/stores whose element dtype wasn't explicitly known, downgrade to warning
                 # if the tile fits comfortably under FP16/BF16 (2B), keeping error if even FP16 overflows.
@@ -1549,7 +1609,7 @@ class _TritonKernelAnalyzer:
                         "warning",
                         call_node,
                         f"2D `tl.{op}` tile ({shape_str}) reaches ~{est_bytes // 1024} KiB assuming FP32 4B "
-                        f"({'2x double-buffered in loop' if db_factor == 2 else 'single-buffered'}) > 192 KiB UB "
+                        f"({'2x double-buffered in loop' if db_factor == 2 else 'single-buffered'}) > 192 KiB UB{auto_note} "
                         "(fits at <= 192 KiB if FP16/BF16 2B).",
                         "Confirm input/output tensor dtype is FP16/BF16 or shrink tile dimensions so FP32 UB stays <= 160 KiB.",
                     )
@@ -1560,7 +1620,7 @@ class _TritonKernelAnalyzer:
                         call_node,
                         f"Tile `tl.{op}` shape ({shape_str}) requires ~{est_bytes // 1024} KiB "
                         f"({est_bytes * 8:,} bits, {'2x double-buffered in loop' if db_factor == 2 else 'single-buffered'}) "
-                        f"> 192 KiB (1,572,864 bits) Ascend AIV UB limit (cf. Ascend/sglang#1238).",
+                        f"> 192 KiB (1,572,864 bits) Ascend AIV UB limit{auto_note} (cf. Ascend/sglang#1238).",
                         "Flatten contiguous 3D copies into UB-bounded 1D chunks (<= 16 KiB single-buffer, BLOCK_SIZE <= 4096 FP32) "
                         "or tile inner 2D axes (e.g., BLOCK_V <= 64, BLOCK_K <= 64) with scalar outer head loops.",
                     )
@@ -1570,7 +1630,7 @@ class _TritonKernelAnalyzer:
                     "warning",
                     call_node,
                     f"Tile `tl.{op}` shape ({shape_str}) estimated at ~{est_bytes // 1024} KiB "
-                    "(> 160 KiB safe margin of 192 KiB Ascend AIV UB).",
+                    f"(> 160 KiB safe margin of 192 KiB Ascend AIV UB){auto_note}.",
                     "Shrink tile dimensions or split inner axis into loops to leave headroom for offsets and masks.",
                 )
             return
@@ -1755,10 +1815,13 @@ class _TritonKernelAnalyzer:
             inferred_b = self.call_param_dtype_bytes.get(root_ptr) or _name_hint_dtype_bytes(root_ptr)
         elem_b = inferred_b if inferred_b is not None else 4
 
-        # Sub-case 8A (error / warning): Statically known vector write width < 32 bytes across strided cores
-        shapes = self._resolve_shape_configs(dims, names)
-        if shapes:
-            smallest_shape = min(shapes, key=lambda sh: math.prod(sh))
+        # Sub-case 8A (error / warning): Statically known vector write width < 32 bytes across strided cores.
+        # Under `@triton.autotune`, tiny-batch fallback configs (e.g. `block_l=1` alongside `block_l=8..96`
+        # for contiguous `token_offsets[:, None]` writes) are only selected for tiny batches, so only flag
+        # when NO `>= 32B` autotune config exists for a launch site (`min` over launch sites of `max` in group).
+        groups, _is_auto_cc = self._resolve_shape_config_groups(dims, names)
+        if groups:
+            smallest_shape = min((max(g, key=math.prod) for g in groups), key=math.prod)
             elems = math.prod(smallest_shape)
             write_bytes = elems * elem_b
             if 0 < write_bytes < 32:
@@ -1787,7 +1850,7 @@ class _TritonKernelAnalyzer:
 
         # Sub-case 8B (error): Host module defines a tile tuple (e.g. `HEAD_TILES = (4, 8, 16, ...)`)
         # bound to this kernel's caller (or single-kernel module) whose 1D vector write is < 32 bytes!
-        if len(dims) == 1 and names and not shapes:
+        if len(dims) == 1 and names and not groups:
             dim_nm = names[0]
             dim_low = dim_nm.lower()
             min_known: int | None = None
@@ -2738,6 +2801,11 @@ def _collect_kernel_call_hints(
                         pname = p_names[idx]
                         if isinstance(arg, ast.Name) and arg.id in local_dtypes:
                             param_dtypes.setdefault(k_name, {}).setdefault(pname, local_dtypes[arg.id])
+                        c_pos = _extract_const_int(arg, module_consts)
+                        if c_pos is not None and c_pos > 0:
+                            cfg[pname] = c_pos
+                        elif isinstance(arg, ast.Call) and _attr_name(arg.func) == "next_power_of_2":
+                            pow2_args.setdefault(k_name, set()).add(pname)
                 for kw in node.keywords:
                     if kw.arg is None:
                         continue
@@ -2748,8 +2816,9 @@ def _collect_kernel_call_hints(
                         cfg[kw.arg] = c
                     elif isinstance(kw.value, ast.Call) and _attr_name(kw.value.func) == "next_power_of_2":
                         pow2_args.setdefault(k_name, set()).add(kw.arg)
-                if cfg:
-                    call_configs.setdefault(k_name, []).append(cfg)
+                cfgs_list = call_configs.setdefault(k_name, [])
+                if cfg not in cfgs_list:
+                    cfgs_list.append(cfg)
 
     for hfn in host_fns:
         combined_tups = set(host_direct_tuples.get(hfn.name, set()))

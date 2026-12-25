@@ -1,4 +1,4 @@
-"""Comprehensive multi-backend unit & live integration tests for KernelForge (`ascend-kernel-forge` v0.9.1).
+"""Comprehensive multi-backend unit & live integration tests for KernelForge (`ascend-kernel-forge` v0.9.2).
 
 Covers:
   - Multi-backend Plugin Registry (`ascend`, `nvidia`, `ml_training`) & CLI `akf plugins`
@@ -557,7 +557,7 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
     readme = (repo_root / "README.md").read_text(encoding="utf-8")
     for required_proof in (
         "Public Evidence & Upstream Links",
-        "1 merged / 31 open",
+        "10 merged / 49 open",
         "zabr1314/gpumode-ai-kernels",
         "KellerJordan/modded-nanogpt/pull/429",
         "zabr1314/DualPolarMuon",
@@ -566,13 +566,17 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         "flagos-ai/FlagGems-sglang/pull/514",
         "flagos-ai/FlagGems-sglang/pull/515",
         "fla-org/flash-linear-attention/pull/2311",
-        "tile-ai/tilelang-musa/pull/40",
-        "tile-ai/tilelang-musa/pull/41",
+        "tile-ai/tilelang-metax/pull/166",
         "sgl-project/sgl-kernel-npu/pull/1304",
         "tile-ai/tilelang/pull/5428",
         "tile-ai/TileOPs/pull/3486",
         "tile-ai/TileOPs/pull/3488",
         "tile-ai/TileOPs/pull/3490",
+        "tile-ai/TileOPs/pull/3494",
+        "tile-ai/TileOPs/pull/3497",
+        "tile-ai/TileOPs/pull/3498",
+        "tile-ai/TileFoundry/pull/439",
+        "tile-ai/TileFoundry/pull/440",
         "triton-lang/triton-ascend/pull/4053",
         "vllm-project/vllm-ascend/pull/28332",
         "flagos-ai/FlagMega/pull/42",
@@ -586,6 +590,7 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         "gitcode.com/cann/catlass/pull/2481",
         "gitcode.com/cann/ops-transformer/pull/20573",
         "gitcode.com/cann/ops-nn/pull/21626",
+        "gitcode.com/cann/ops-nn/pull/21691",
         "gitcode.com/cann/cannbot-knowledge/pull/420",
         "gitcode.com/cann/cannbot-skills/pull/2268",
         "gitcode.com/cann/cannbot/pull/756",
@@ -607,7 +612,7 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         assert role_path.exists(), f"Missing role playbook: {role_file}"
         assert len(role_path.read_text(encoding="utf-8")) > 400
 
-    # 3. 7 Drop-In Hardware SKILL.md Packs (tool-agnostic YAML frontmatter)
+    # 3. 8 Drop-In Hardware & Compiler SKILL.md Packs (tool-agnostic YAML frontmatter)
     for skill_name in (
         "ascend-910c-triton",
         "ascend-dav-c220",
@@ -616,11 +621,16 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         "nvidia-gpu-mode",
         "ascend-s10-ascendc",
         "tilelang-cross-chip",
+        "tilelang-ascend-pto",
     ):
         skill_path = repo_root / "skills" / skill_name / "SKILL.md"
         assert skill_path.exists(), f"Missing skill pack: {skill_name}"
         text = skill_path.read_text(encoding="utf-8")
         assert text.startswith("---\n") and f"name: {skill_name}" in text and "description:" in text
+
+    pto_skill = (repo_root / "skills" / "tilelang-ascend-pto" / "SKILL.md").read_text(encoding="utf-8")
+    for token in ("TA-P0-1", "TA-P0-2", "TA-P0-3", "TA-P0-4", "Z3 Static Proof / Source Verified", "d1c87a4"):
+        assert token in pto_skill, f"Missing expected content in tilelang-ascend-pto/SKILL.md: {token}"
 
     # 4. 4 Live Evolution Case Studies — each MUST contain Human Decisions
     case_files = sorted((repo_root / "case_studies").glob("*.md"))

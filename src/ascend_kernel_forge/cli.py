@@ -24,6 +24,7 @@ from .evolver import (
 from .gauntlet import run_anti_cheat_gauntlet
 from .kb import check_gemm_tile, load_kb
 from .plugins import PLUGIN_REGISTRY, get_plugin, list_plugins
+from .repo_scanner import scan_repository, write_baseline
 from .triton_ascend_linter import lint_ascend_triton_path
 from .verifier import verify_benchmark_log, verify_single_op_log
 
@@ -141,6 +142,46 @@ def cmd_lint_triton(args: argparse.Namespace) -> int:
         print(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
     else:
         print(rep.format_text())
+    return 0 if rep.ok else 1
+
+
+def cmd_scan_repo(args: argparse.Namespace) -> int:
+    try:
+        rep = scan_repository(
+            args.path,
+            target=args.target,
+            exclude=args.exclude or [],
+            baseline_path=args.baseline,
+            strict=args.strict,
+        )
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if args.write_baseline:
+        write_baseline(rep, args.write_baseline)
+
+    if args.format == "json":
+        rendered = json.dumps(rep.to_dict(), indent=2, ensure_ascii=False)
+    elif args.format == "sarif":
+        rendered = json.dumps(rep.to_sarif(), indent=2, ensure_ascii=False)
+    elif args.format == "md":
+        rendered = rep.format_markdown(max_findings=args.max_findings)
+    else:
+        rendered = rep.format_text(max_findings=args.max_findings)
+
+    if args.output:
+        out_path = pathlib.Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered if rendered.endswith("\n") else rendered + "\n", encoding="utf-8")
+        print(
+            f"Wrote {args.format} scan report to {out_path} "
+            f"(ok={rep.ok}, files={rep.files_scanned}, kernels={rep.kernels_scanned}, "
+            f"errors={len(rep.errors)}, warnings={len(rep.warnings)}, suppressed={len(rep.suppressed_findings)}, "
+            f"elapsed={rep.elapsed_seconds:.2f}s)"
+        )
+    else:
+        print(rendered, end="" if rendered.endswith("\n") else "\n")
     return 0 if rep.ok else 1
 
 
@@ -298,6 +339,26 @@ def main(argv: list[str] | None = None) -> int:
     p_lint.add_argument("--strict", action="store_true", help="Fail with exit code 1 on warnings (e.g., host launch tax) as well as errors")
     p_lint.add_argument("--json", action="store_true", help="Emit machine-readable JSON report")
     p_lint.set_defaults(func=cmd_lint_triton)
+
+    p_scan = sub.add_parser(
+        "scan-repo",
+        help="Bulk repository static scanner for Ascend Triton codebases (Git SHA provenance, --exclude, --baseline, md|json|sarif|text)",
+    )
+    p_scan.add_argument("path", help="Path to a repository or directory to scan recursively")
+    p_scan.add_argument("--target", default="ascend-910c-triton", help="Target Ascend profile (default: ascend-910c-triton)")
+    p_scan.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="Comma-separated or repeatable directory/glob patterns to exclude (e.g. --exclude tests,benchmarks)",
+    )
+    p_scan.add_argument("--baseline", default=None, help="Path to baseline JSON file for incremental CI diff filtering")
+    p_scan.add_argument("--write-baseline", default=None, help="Write deterministic baseline JSON of all findings for future incremental scans")
+    p_scan.add_argument("--format", choices=["md", "json", "sarif", "text"], default="md", help="Output report format (default: md)")
+    p_scan.add_argument("--output", default=None, help="Optional file path to write the formatted report")
+    p_scan.add_argument("--strict", action="store_true", help="Fail with exit code 1 on new warnings as well as errors")
+    p_scan.add_argument("--max-findings", type=int, default=200, help="Max findings displayed in md/text output (0 = unlimited; default: 200)")
+    p_scan.set_defaults(func=cmd_scan_repo)
 
     p_evo = sub.add_parser(
         "evolve",
