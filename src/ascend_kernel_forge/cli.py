@@ -24,6 +24,7 @@ from .evolver import (
 from .gauntlet import run_anti_cheat_gauntlet
 from .kb import check_gemm_tile, load_kb
 from .plugins import PLUGIN_REGISTRY, get_plugin, list_plugins
+from .triton_ascend_linter import lint_ascend_triton_path
 from .verifier import verify_benchmark_log, verify_single_op_log
 
 
@@ -130,6 +131,19 @@ def cmd_gauntlet(args: argparse.Namespace) -> int:
     return 0 if rep.all_passed else 1
 
 
+def cmd_lint_triton(args: argparse.Namespace) -> int:
+    try:
+        rep = lint_ascend_triton_path(args.path, target=args.target, strict=args.strict)
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        print(rep.format_text())
+    return 0 if rep.ok else 1
+
+
 def cmd_evolve(args: argparse.Namespace) -> int:
     plugin = get_plugin(args.plugin)
     op_name = args.operator or plugin.default_operator
@@ -231,7 +245,11 @@ def main(argv: list[str] | None = None) -> int:
     p_plg.set_defaults(func=cmd_plugins)
 
     p_kb = sub.add_parser("kb", help="Print Silicon / Scientific Rigor Knowledge Base constraints")
-    p_kb.add_argument("--target", default="dav-c220", help="dav-c220, arch35, metax, amd_rocm, nvidia, or ml-training")
+    p_kb.add_argument(
+        "--target",
+        default="dav-c220",
+        help="dav-c220, 910c (ascend-910c-triton), arch35, metax, amd_rocm, nvidia, or ml-training",
+    )
     p_kb.set_defaults(func=cmd_kb)
 
     p_sram = sub.add_parser("check-sram", help="Statically validate an Ascend Cube GEMM tile configuration")
@@ -270,6 +288,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_gnt.add_argument("--json", action="store_true", help="Emit machine-readable JSON report")
     p_gnt.set_defaults(func=cmd_gauntlet)
+
+    p_lint = sub.add_parser(
+        "lint-triton",
+        help="Static AST pre-flight linter for Ascend 910C Triton kernels (catches int64 atomic livelocks & 507035 ADDR_MISALIGN on CPU)",
+    )
+    p_lint.add_argument("path", help="Path to a Triton `.py` file or directory to scan recursively")
+    p_lint.add_argument("--target", default="ascend-910c-triton", help="Target Ascend profile (default: ascend-910c-triton)")
+    p_lint.add_argument("--strict", action="store_true", help="Fail with exit code 1 on warnings (e.g., host launch tax) as well as errors")
+    p_lint.add_argument("--json", action="store_true", help="Emit machine-readable JSON report")
+    p_lint.set_defaults(func=cmd_lint_triton)
 
     p_evo = sub.add_parser(
         "evolve",

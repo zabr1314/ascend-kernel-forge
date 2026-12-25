@@ -1,9 +1,9 @@
-# KernelForge (`ascend-kernel-forge` v0.8.0)
+# KernelForge (`ascend-kernel-forge` v0.9.0)
 
 [![CI](https://github.com/zabr1314/ascend-kernel-forge/actions/workflows/ci.yml/badge.svg)](https://github.com/zabr1314/ascend-kernel-forge/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](pyproject.toml)
 
-**Framework-owned evaluation harnesses, 6 hardware `SKILL.md` notes, a 5-role multi-agent workflow, and a CPU anti-cheat test suite covering NVIDIA GPUs, Huawei Ascend NPUs, MetaX GPUs, Moore Threads MUSA, AMD ROCm (experimental), and LLM pretraining.**
+**Framework-owned evaluation harnesses, 7 hardware `SKILL.md` notes (now including live-verified Ascend 910C Triton 3.2.0 rules + zero-NPU-hour `akf lint-triton` AST pre-flight linter), a 5-role multi-agent workflow, and a CPU anti-cheat test suite covering NVIDIA GPUs, Huawei Ascend 910B4/910C NPUs, MetaX GPUs, Moore Threads MUSA, AMD ROCm, and LLM pretraining.**
 
 > **Design Principle (*The Bitter Lesson*):** Keep agent orchestration lightweight and let coding models invent algorithms and tiling schedules freely. Put engineering discipline into two artifacts:
 > 1. **1-page hardware `SKILL.md` notes** + a **5-role review protocol** (`AGENTS.md` + `playbook/`) that copy into **Claude Code, Cursor, Codex, or Antigravity** without requiring the Python CLI;
@@ -79,7 +79,8 @@ Starter prompt:
 
 ## Repository Contents
 
-### 1. Six Drop-In 1-Page Hardware Memory Packs (`skills/`)
+### 1. Seven Drop-In 1-Page Hardware Memory Packs (`skills/`)
+- **[`skills/ascend-910c-triton/SKILL.md`](skills/ascend-910c-triton/SKILL.md)** *(Live Ascend 910C `Ascend910_9362` Verified · v0.9.0)* — 4 live-verified CANN 9.0.0 / Triton 3.2.0 silicon laws from `vllm-ascend#14158` (`164/164` tests, `28/28` L2-Hot up to `29.09×`, `27/27` L2-Cold, 16-step E2E `1.612×`): `int64` `tl.atomic_add` & `tl.atomic_or` livelock avoidance, 64-byte (`16 × int32`) packed row-stride alignment (`507035`), rebased 1-sided prefix masks (`507035`), and fused inline-clear single-owner kernels (`7 kernels 2025 µs → 1 kernel 95 µs`) — automated on CPU by **`akf lint-triton`**.
 - **[`skills/ascend-dav-c220/SKILL.md`](skills/ascend-dav-c220/SKILL.md)** *(Live 910B4 Verified)* — 512 KB L1, 64 KB L0A/L0B (`2 × 32 KB` ping-pong banks, `error 507015`), 192 KB UB, `50 MHz` `MIX` vs Dual-Stream PDL probes, Zero-DCCI coherence, `FRACTAL_NZ`, plus 3 BiShengIR Triton 3.6 vectorization laws (`sgl-kernel-npu#1304`).
 - **[`skills/metax-c550-maca/SKILL.md`](skills/metax-c550-maca/SKILL.md)** *(Live C550 64GB Verified)* — `104 APs`, `Wave64`, `8 MB L2` (`32–64 MB` flush), GEMM rooflines (`33.9 / 52.5 / 155.6 / 160.9 TFLOPS`), and **12 Triton 3.6.0 / MACA 3.9 compiler gotchas** (`7.7×` loop-carried 2-D pointer spill, `<= 32 KB` 2-block occupancy, `Wave64 num_warps <= 16`, `4 KB/thread pri_mem_sz`, `num_warps=8` `D=128` corruption).
 - **[`skills/nvidia-gpu-mode/SKILL.md`](skills/nvidia-gpu-mode/SKILL.md)** *(Live GPU MODE Verified)* — `A100/H100/L4/B200` SMEM/register ceilings, `160 MB` L2 flush, ABBA CUDA Events, 50× pointer-reuse checks.
@@ -104,14 +105,16 @@ Starter prompt:
 
 ---
 
-## Optional Air-Gapped Verifier & CLI (`akf` v0.8.0)
+## Optional Air-Gapped Verifier & CLI (`akf` v0.9.0)
 
 For intranet environments that forbid external cloud APIs, `akf` connects to local **Ollama / vLLM / SGLang** endpoints (`airgap_strict=True`: blocks public hosts, `HTTP_PROXY`, and 3xx redirects; strips `<think>` / `reasoning_content`):
 
 ```bash
-pytest -v                      # Full suite (Fail-Closed sandbox, exact Student-t CDF, harness tests, 20-exploit gauntlet)
+pytest -v                      # Full suite (Fail-Closed sandbox, exact Student-t CDF, harness tests, 20-exploit gauntlet, 910C AST linter)
 akf plugins                    # List all 5 backend plugins (ascend, metax, amd_rocm, nvidia, ml_training)
 akf gauntlet                   # Run live CPU 20-exploit Anti-Cheat Gauntlet (~2s)
+akf lint-triton kernel.py      # Catch 910C int64 atomic livelocks & 507035 ADDR_MISALIGN on CPU in <0.1s (0 NPU hours)
+akf kb --target 910c           # Print live-verified Ascend 910C Triton 3.2.0 / CANN 9.0.0 silicon invariants
 
 # Synthetic CPU harness smoke test (scripted candidates `llm_simulated=true`, real 8-seed Student-t math):
 akf evolve --plugin ml_training --offline-demo --runner local --max-gens 4
@@ -129,6 +132,7 @@ akf evolve --plugin amd_rocm --preset ollama --model qwen3-coder:30b --runner lo
 
 | Component / Plugin | L2 / L3 Size → Cold Flush | Verification Status | Exact Provenance & Caveats |
 |---|---|---|---|
+| **Ascend 910C Triton (`ascend-910c-triton` & `akf lint-triton`)** | `256 MB` L2-Cold flush | **Live Ascend 910C (`Ascend910_9362`) Verified** | Verified on CANN 9.0.0 / Triton 3.2.0 (`164/164` tests, `28/28` L2-Hot up to `29.09×`, `27/27` L2-Cold, 16-step E2E `1.612×`, Active-Window `torch_npu.profiler` `2025.11 → 95.00 µs` on `short_r64_p32_o32`); SRAM Cube limits remain conservative `dav-c220` defaults until re-probed. |
 | **Ascend 910B4 (`kernels/` & `ascend`)** | `192 MB` L2 → `>320 MB` ring | **Live Ascend 910B4 Verified** | 4 Transformer chains on live 910B4 (`CANN 9.2.1`, `NPUGraph` P50) vs `aclnnOut`, `FRACTAL_NZ`, `npu_add_rms_norm_dynamic_quant` (2/17 standalone & large-M MLP losses disclosed). |
 | **`metax` Skill, Ledger & Plugin** | `8 MB` L2 → `32–64 MB` (`4–8×`) | **Live MetaX C550 64GB Verified** | `#514`, `#515`, `fla#2311` + SHA-256-fingerprinted [`evidence/metax_c550_ledger.jsonl`](evidence/metax_c550_ledger.jsonl) (`openkda-multi-backend`). |
 | **`nvidia` Skill & Plugin** | `40–128 MB` L2 → `160 MB` flush | **Live GPU MODE Verified** | Distilled from [`zabr1314/gpumode-ai-kernels`](https://github.com/zabr1314/gpumode-ai-kernels); note 160 MB is 3.2× H100 L2 (raise for 128 MB B200 L2). |

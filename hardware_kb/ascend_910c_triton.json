@@ -1,0 +1,57 @@
+{
+  "arch_id": "ascend-910c-triton",
+  "soc_examples": ["Ascend910_9362", "Ascend910C (Atlas A3)"],
+  "verification_status": "LIVE_SILICON_VERIFIED",
+  "sku_note": "Live-verified on GitCode CANNLab 1*NPU 910C (Ascend910_9362, npu-smi 25.5.5, 20 AIC / 40 AIV / 64 GB HBM per visible die, CANN 9.0.0, Triton 3.2.0) across 164/164 correctness tests, 28/28 L2-Hot wins, 27/27 L2-Cold (256 MB flush) wins, and 5/5 Gate-2 stages PASS. Note: dual-die Atlas A3 packages expose 2 dies (40-48 AIC / 128 GB total); query get_vectorcore_num() dynamically. SRAM capacities below retain conservative dav-c220 baselines (192 KB UB / 512 KB L1) because Cube GEMM SRAM micro-probes were not re-measured on 910C.",
+  "verified_on": {
+    "live_silicon_verified": true,
+    "soc": "Ascend910_9362",
+    "cann": "9.0.0",
+    "torch": "2.7.1+cpu",
+    "torch_npu": "2.7.1.post4",
+    "triton": "3.2.0",
+    "npu_smi": "25.5.5",
+    "date": "2026-12-25",
+    "provenance": "vllm-project/vllm-ascend#14158 bincount Gate 2 (910c_gate2_lite.tar.gz sha256=4f714fd903f35aa673f81b976e50a9a4203587fe52da74e8c5580b8)"
+  },
+  "topology": {
+    "aic_cores": 20,
+    "aiv_cores": 40,
+    "aiv_per_aic_ratio": 2,
+    "hbm_gb_per_die": 64,
+    "cacheline_bytes": 64,
+    "pack_row_stride_align_bytes": 64,
+    "l2_cold_flush_mb": 256
+  },
+  "sram_bytes": {
+    "l1": 524288,
+    "ub": 196608,
+    "l0a_total": 65536,
+    "l0a_bank": 32768,
+    "l0b_total": 65536,
+    "l0b_bank": 32768,
+    "l0c": 131072
+  },
+  "hard_invariants": [
+    {
+      "id": "A910C_INT64_ATOMIC_LIVELOCK",
+      "severity": "fatal",
+      "rule": "On Ascend 910C (Ascend910_9362) with CANN 9.0.0 + Triton 3.2.0, un-narrowed int64 indirect indices or int64 values passed to tl.atomic_add (and any tl.atomic_or call) livelock at 100% AICore (rc=124). Keep scalar row bases in tl.int64, narrow indirect scatter offsets with .to(tl.int32), pass tl.int32 values, coalesce duplicates inside UB for int64/tiny-vocab paths, and ban tl.atomic_or on AIV."
+    },
+    {
+      "id": "A910C_STRIDE_64B_ALIGN_507035",
+      "severity": "fatal",
+      "rule": "2D byte/flag buffers viewed as torch.int32 for vector nibble packing MUST be 64-byte (16 * int32) row-stride aligned (e.g., padded_words = (num_words + 1) & ~1). Odd word counts produce stride_i32 % 16 == 8 (32B stride) and crash with 507035 ADDR_MISALIGN (vec error info: 0xd000000fb) on Ascend 910C."
+    },
+    {
+      "id": "A910C_TWO_SIDED_MASK_507035",
+      "severity": "fatal",
+      "rule": "Never pass a two-sided range mask (offs >= lo) & (offs < hi) to tl.load, tl.store, or tl.atomic_* on Ascend 910C Triton 3.2.0 (triggers 507035 ADDR_MISALIGN, vec error info: 0xad000000cc when lo falls mid-block). Rebase the vector start to out_lo = tl.maximum(start, lo), out_hi = tl.minimum(start + BLOCK_SIZE, hi), guard if out_lo < out_hi, and use single-sided prefix mask lane < (out_hi - out_lo)."
+    },
+    {
+      "id": "A910C_FUSED_CLEAR_AND_ACTIVE_PROFILER",
+      "severity": "perf_critical",
+      "rule": "Eliminate host-side tensor[idx] = 0 (aclnnIndexPutV2 + BroadcastTo), torch.zeros(), and separate unconditional pack launches by fusing inline clear + direct write into a single owner kernel (7 kernels 2025.11 us -> 1 kernel 95.00 us, 21.32x on short_r64_p32_o32). Always pre-allocate torch.npu.Event pairs outside loops (avoids +900 us bimodal bubble), flush 256 MB L2-Cold, and use Active-Window torch_npu.profiler with fail-closed CSV checks."
+    }
+  ]
+}

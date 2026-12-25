@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from importlib import resources
 from typing import Any
 
+from .triton_ascend_linter import lint_ascend_triton_source
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 KB_DIR = REPO_ROOT / "hardware_kb"
 
@@ -21,6 +23,12 @@ KB_ALIASES = {
     "910b4": "dav_c220_910b4.json",
     "ascend910b4": "dav_c220_910b4.json",
     "arch22": "dav_c220_910b4.json",
+    "910c": "ascend_910c_triton.json",
+    "ascend910c": "ascend_910c_triton.json",
+    "ascend910_9362": "ascend_910c_triton.json",
+    "910c-triton": "ascend_910c_triton.json",
+    "ascend-910c-triton": "ascend_910c_triton.json",
+    "atlas-a3": "ascend_910c_triton.json",
     "arch35": "arch35_ascend950.json",
     "950": "arch35_ascend950.json",
     "950pr": "arch35_ascend950.json",
@@ -50,7 +58,6 @@ KB_ALIASES = {
 
 UNVERIFIED_SKU_WARNINGS = {
     "910b": "Target '910b' is ambiguous across 910B1/B2 (24 AIC/64GB) and 910B4 (20 AIC/32GB); defaulting to verified 910B4 profile — recalibrate AIC core count before production use on 910B1/B2/B3.",
-    "910c": "Target '910c' (Atlas A3 dual-die, 40-48 AIC/128GB) is NOT live-calibrated in this repo; falling back to dav-c220_910b4 SRAM invariants only — recalibrate AIC core count and L2-cold sizing on real 910C hardware.",
 }
 
 
@@ -435,6 +442,17 @@ def static_lint_kernel_source(
             )
         if "extract_slice" in code and block_k >= 4096:
             warnings.append("Using extract_slice with wide BLOCK_K >= 4096 often inflates UB pressure on dav-c220.")
+
+        # Ascend 910C / Triton-Ascend AST pre-flight rules (livelock, 507035 ADDR_MISALIGN, launch tax)
+        triton_rep = lint_ascend_triton_source(code, target=kb.arch_id)
+        for finding in triton_rep.findings:
+            if finding.rule_id == "TRITON_SYNTAX_ERROR":
+                continue
+            formatted = f"{finding.rule_id} (line {finding.line}): {finding.message} Fix: {finding.fix_hint}"
+            if finding.severity == "error":
+                errors.append(formatted)
+            else:
+                warnings.append(formatted)
 
     elif backend == "ascend-c":
         if "KERNEL_TYPE_AIV_ONLY" in code and re.search(r"SyncAll\s*<\s*true\s*>\s*\(\s*\)", code):

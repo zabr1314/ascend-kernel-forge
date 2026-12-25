@@ -218,13 +218,55 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
         ),
     ),
     (
+        re.compile(
+            r"ADDR_MISALIGN|vec error info:\s*0x(?:d000000fb|ad000000cc)|errcode:\(0,\s*0x10000,\s*0\)",
+            re.IGNORECASE,
+        ),
+        DiagnosticFinding(
+            code="A910C_ADDR_MISALIGN_507035",
+            severity="fatal",
+            summary="Ascend 910C AIVEC 507035 ADDR_MISALIGN fault (`errcode:(0, 0x10000, 0)`).",
+            root_cause=(
+                "Live-verified on Ascend910_9362 (CANN 9.0.0 / Triton 3.2.0): triggered either by (1) a two-sided "
+                "vector range mask `(offs >= lo) & (offs < hi)` when `lo` lands mid-block (`vec error info: 0xad000000cc`), "
+                "or (2) a 2D `int8`/`uint8` flag buffer viewed as `int32` whose row stride is 32B-aligned (`stride_i32 % 16 == 8`) "
+                "instead of 64B-aligned (`vec error info: 0xd000000fb`)."
+            ),
+            recommended_patch=(
+                "1) Replace two-sided `(offs >= lo) & (offs < hi)` with rebased 1-sided prefix mask "
+                "`out_lo = tl.maximum(start, lo); lane < (out_hi - out_lo)`; "
+                "2) Pad 2D packed `int8->int32` row width to an even word count (`padded_words = (num_words + 1) & ~1`, 64B / 16*int32 stride); "
+                "3) Run `akf lint-triton <file.py>` on CPU before launching NPU."
+            ),
+        ),
+    ),
+    (
+        re.compile(
+            r"(?:int64.*atomic_add|atomic_or).*(?:livelock|hang|timeout|124)|CANN 9\.0\.0.*livelock",
+            re.IGNORECASE,
+        ),
+        DiagnosticFinding(
+            code="A910C_ATOMIC_LIVELOCK",
+            severity="fatal",
+            summary="Ascend 910C CANN 9.0.0 / Triton 3.2.0 atomic livelock (100% AICore hang).",
+            root_cause=(
+                "Un-narrowed `int64` indirect scatter indices or `int64` values in `tl.atomic_add`, or any `tl.atomic_or` "
+                "call on AIV cores, livelocks on Ascend910_9362 under CANN 9.0.0 / Triton 3.2.0."
+            ),
+            recommended_patch=(
+                "Ban `tl.atomic_or`; keep scalar row bases in `tl.int64`, explicitly cast indirect vector scatter indices "
+                "with `.to(tl.int32)`, pass `tl.int32` values, and coalesce duplicates in UB (`K_OUT=64`) on `int64`/tiny-vocab paths."
+            ),
+        ),
+    ),
+    (
         re.compile(r"EZ9999|507035|aclrtLaunchKernel.*failed|RuntimeError:.*NPU error", re.IGNORECASE),
         DiagnosticFinding(
             code="CANN_RUNTIME_ERROR",
             severity="fatal",
             summary="CANN runtime / AICore execution fault (EZ9999 / 507035 / launch failure).",
             root_cause="Out-of-bounds global memory address, misaligned pointer/stride, or illegal core grid.",
-            recommended_patch="Verify masks on tail tiles, enforce 16-element/32B alignment, and check core grid limits.",
+            recommended_patch="Verify masks on tail tiles, enforce 16-element/32B (64B for 910C pack) alignment, and check core grid limits.",
         ),
     ),
     (
@@ -266,8 +308,14 @@ _ERROR_RULES: list[tuple[re.Pattern[str], DiagnosticFinding]] = [
             code="KERNEL_HANG_OR_TIMEOUT",
             severity="fatal",
             summary="Kernel or run hung / hit execution timeout.",
-            root_cause="Barrier deadlock, SyncAll<true>() in AIV_ONLY, unconsumed PDL flag, or infinite loop.",
-            recommended_patch="Never call SyncAll<true>() in AIV_ONLY; ensure idle cores clear flags before early return.",
+            root_cause=(
+                "Barrier deadlock, SyncAll<true>() in AIV_ONLY, unconsumed PDL flag, infinite loop, "
+                "or Ascend 910C CANN 9.0.0 / Triton 3.2.0 `tl.atomic_or` / `int64 tl.atomic_add` livelock."
+            ),
+            recommended_patch=(
+                "Never call SyncAll<true>() in AIV_ONLY; ensure idle cores clear flags before early return; "
+                "on Ascend 910C Triton, ban `tl.atomic_or` and narrow indirect `tl.atomic_add` scatter indices with `.to(tl.int32)`."
+            ),
         ),
     ),
     (

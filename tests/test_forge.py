@@ -1,4 +1,4 @@
-"""Comprehensive multi-backend unit & live integration tests for KernelForge (`ascend-kernel-forge` v0.3).
+"""Comprehensive multi-backend unit & live integration tests for KernelForge (`ascend-kernel-forge` v0.9.0).
 
 Covers:
   - Multi-backend Plugin Registry (`ascend`, `nvidia`, `ml_training`) & CLI `akf plugins`
@@ -74,8 +74,19 @@ def test_plugin_registry_and_multi_domain_kbs():
     ):
         assert bisheng_rule in kb220_prompt
 
+    kb910b = load_kb("910b")
+    assert kb910b.is_live_verified is False and "SKU WARNING" in kb910b.format_prompt_constraints()
+
     kb910c = load_kb("910c")
-    assert kb910c.is_live_verified is False and "SKU WARNING" in kb910c.format_prompt_constraints()
+    assert kb910c.arch_id == "ascend-910c-triton" and kb910c.is_live_verified is True
+    kb910c_prompt = kb910c.format_prompt_constraints()
+    for inv_id in (
+        "A910C_INT64_ATOMIC_LIVELOCK",
+        "A910C_STRIDE_64B_ALIGN_507035",
+        "A910C_TWO_SIDED_MASK_507035",
+        "A910C_FUSED_CLEAR_AND_ACTIVE_PROFILER",
+    ):
+        assert inv_id in kb910c_prompt
 
     kb950 = load_kb("ascend950dt")
     assert kb950.arch_id == "arch35" and kb950.is_live_verified is False
@@ -592,8 +603,9 @@ def test_v05_playbook_skills_case_studies_and_proof_ledger_integrity():
         assert role_path.exists(), f"Missing role playbook: {role_file}"
         assert len(role_path.read_text(encoding="utf-8")) > 400
 
-    # 3. 6 Drop-In Hardware SKILL.md Packs (tool-agnostic YAML frontmatter)
+    # 3. 7 Drop-In Hardware SKILL.md Packs (tool-agnostic YAML frontmatter)
     for skill_name in (
+        "ascend-910c-triton",
         "ascend-dav-c220",
         "metax-c550-maca",
         "amd-mi300x-gfx942",

@@ -51,6 +51,12 @@ from .sandbox import (
     verify_referee_payload,
     write_signed_referee_json,
 )
+from .triton_ascend_linter import (
+    TritonLintFinding,
+    TritonLintReport,
+    lint_ascend_triton_path,
+    lint_ascend_triton_source,
+)
 from .verifier import (
     AntiCheatPolicy,
     MLTrainingAntiCheatPolicy,
@@ -101,6 +107,8 @@ __all__ = [
     "SingleOpAntiCheatPolicy",
     "StaticKernelLintResult",
     "TileSpec",
+    "TritonLintFinding",
+    "TritonLintReport",
     "VerificationReport",
     "build_offline_demo_responses",
     "build_sanitized_env",
@@ -114,6 +122,8 @@ __all__ = [
     "get_plugin",
     "is_airgap_safe_url",
     "kill_process_group",
+    "lint_ascend_triton_path",
+    "lint_ascend_triton_source",
     "list_plugins",
     "load_and_unlink_hmac_key",
     "load_kb",
