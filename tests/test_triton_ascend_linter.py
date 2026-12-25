@@ -1,4 +1,4 @@
-"""Unit & regression tests for Ascend 910C Triton AST Pre-Flight Linter (`v0.9.2`).
+"""Unit & regression tests for Ascend 910C Triton AST Pre-Flight Linter (`v0.9.3`).
 
 Covers positive (must catch) and negative (must not false-positive) cases for all 9 static rules
 covering 8 live-verified Ascend 910C/910B (`Ascend910_9362`, CANN 9.0.0, Triton 3.2.0) silicon laws:
@@ -1353,6 +1353,269 @@ def launch_both(x, out, n):
     dp_rules = {f.rule_id for f in r_dp.errors}
     assert "ASCEND-CROSS-CORE-WRITE" in dp_rules, r_dp.format_text()
     assert "ASCEND-UB-OVERFLOW" in dp_rules, r_dp.format_text()
+
+
+def test_v093_industrial_precision_cube_dot_heuristics_and_longctx():
+    # 1. Cube `tl.dot` operands/accumulators live on AIC 512 KiB L1 / 256 KiB L0C (NOT 192 KiB AIV UB);
+    #    degenerate size-1 3D tiles `(1, H, D)` and RoPE `(H, D // 2, 2)` `tl.split`/`tl.join` pairs must NOT FP.
+    clean_cube_and_rope = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def cube_gemm_kernel(a_ptr, b_ptr, c_ptr, N, K, BM: tl.constexpr = 256, BN: tl.constexpr = 256, BK: tl.constexpr = 64):
+    rm = tl.arange(0, BM)
+    rn = tl.arange(0, BN)
+    rk = tl.arange(0, BK)
+    acc = tl.zeros((BM, BN), dtype=tl.float32)
+    for k in range(0, K, BK):
+        a = tl.load(a_ptr + rm[:, None] * K + (k + rk)[None, :])
+        b = tl.load(b_ptr + (k + rk)[:, None] * N + rn[None, :])
+        acc = tl.dot(a, b, acc)
+    tl.store(c_ptr + rm[:, None] * N + rn[None, :], acc)
+
+@triton.jit
+def rope_pair_and_unit3d_kernel(q_ptr, out_ptr, cos_ptr, sin_ptr, N, H: tl.constexpr, pad_rope_dim: tl.constexpr):
+    heads = tl.arange(0, H)
+    t = tl.arange(0, 1)
+    d = tl.arange(0, pad_rope_dim)
+    for i in range(N):
+        off_unit = t[:, None, None] * (H * pad_rope_dim) + heads[None, :, None] * pad_rope_dim + d[None, None, :]
+        q0 = tl.load(q_ptr + off_unit)
+        tl.store(out_ptr + off_unit, q0)
+        pair_off = heads[:, None, None] * pad_rope_dim + (2 * tl.arange(0, pad_rope_dim // 2)[None, :, None]) + tl.arange(0, 2)[None, None, :]
+        qt = tl.load(q_ptr + pair_off)
+        q1, q2 = tl.split(qt)
+        tl.store(out_ptr + pair_off, tl.join(q1, q2))
+"""
+    r_cr = lint_ascend_triton_source(clean_cube_and_rope, strict=True)
+    assert r_cr.ok and len(r_cr.findings) == 0, r_cr.format_text()
+
+    # 2. `tl.arange(0, 1)` 1-element scalar store idiom & `@triton.heuristics` default `ROWS = 1` must NOT FP
+    clean_scalar_and_heuristics = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def scalar_arange1_store(x_ptr, out_ptr, M, N, BK: tl.constexpr = 64):
+    pid = tl.program_id(0).to(tl.int64)
+    cols = tl.arange(0, BK)
+    x = tl.load(x_ptr + pid * N + cols, mask=cols < N, other=0.0).to(tl.float32)
+    s1 = tl.sum(tl.expand_dims(x, 0), axis=1)
+    tl.store(out_ptr + pid + tl.arange(0, 1), s1)
+
+@triton.heuristics({"ROWS": lambda args: 32})
+@triton.jit
+def heuristics_prod_kernel(x_ptr, out_ptr, M, N, TILE_N: tl.constexpr = 64, ROWS: tl.constexpr = 1):
+    pid = tl.program_id(0).to(tl.int64)
+    step = tl.num_programs(0).to(tl.int64) * ROWS
+    row_base = pid * ROWS
+    rids = tl.arange(0, ROWS)
+    while row_base < M:
+        r1 = row_base + rids
+        tl.store(out_ptr + r1, tl.zeros((ROWS,), dtype=tl.float32), mask=r1 < M)
+        row_base += step
+"""
+    r_sh = lint_ascend_triton_source(clean_scalar_and_heuristics, strict=True)
+    assert r_sh.ok and len(r_sh.findings) == 0, r_sh.format_text()
+
+    # 3. Small metadata strides (`stride_sl`, `stride_state_indices`, `stride_l_b`, `stride_v_head`),
+    #    1D tile-step products (`pid * BLOCK * UNROLL`, `ih0 = pid_h * TILE_H; ih0 * Wi`), and
+    #    `tl.make_block_ptr(..., offsets=(0, pos * step), ...)` must NOT FP `ASCEND-INT32-LONGCTX`,
+    #    while real cast-after-overflow `((boh * H + i_h) * K * V).to(tl.int64)` & `page_loc * stride_buf_knbs` MUST fire!
+    clean_int32_metadata = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def clean_meta_and_tile_step(
+    seq_lens_ptr, lse_ptr, state_indices_ptr, x_ptr, out_ptr,
+    stride_sl, stride_l_b, stride_state_indices, stride_v_head,
+    Wi, per_core, BLOCK: tl.constexpr = 128, TILE_H: tl.constexpr = 16, UNROLL: tl.constexpr = 4,
+):
+    pid = tl.program_id(0)
+    pid_h = tl.program_id(1)
+    sl = tl.load(seq_lens_ptr + pid * stride_sl)
+    lse = tl.load(lse_ptr + pid * stride_l_b)
+    si = tl.load(state_indices_ptr + pid * stride_state_indices)
+    vh = tl.load(x_ptr + pid_h * stride_v_head)
+    ih0 = pid_h * TILE_H
+    first = pid * per_core
+    offs = tl.arange(0, BLOCK)
+    v1 = tl.load(x_ptr + (pid * BLOCK) * UNROLL + offs)
+    v2 = tl.load(x_ptr + ih0 * Wi + offs)
+    v3 = tl.load(x_ptr + first * BLOCK + offs)
+    bp = tl.make_block_ptr(out_ptr, (Wi, BLOCK), (BLOCK, 1), (0, first * BLOCK), (16, BLOCK), (1, 0))
+    tl.store(bp, tl.zeros((16, BLOCK), dtype=tl.float32))
+    tl.store(out_ptr + tl.cast(pid, tl.int64) * BLOCK + offs, v1 + v2 + v3 + sl + lse + si + vh)
+"""
+    r_cm = lint_ascend_triton_source(clean_int32_metadata, strict=True)
+    assert r_cm.ok and len(r_cm.findings) == 0, r_cm.format_text()
+
+    real_cast_after_overflow = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def kda_cast_after_overflow(h_ptr, block_table, kv_ptr, stride_buf_knbs, H: tl.constexpr, K: tl.constexpr, V: tl.constexpr):
+    boh = tl.program_id(0)
+    i_h = tl.program_id(1)
+    # Bug 1: `.to(tl.int64)` applied AFTER inner int32 multiplication already overflowed!
+    h_ptr += ((boh * H + i_h) * K * V).to(tl.int64)
+    # Bug 2: scalar block_table load multiplied by KV pool stride without int64 cast!
+    page_loc = tl.load(block_table + boh)
+    offs = tl.arange(0, 64)
+    v = tl.load(kv_ptr + page_loc * stride_buf_knbs + offs)
+    tl.store(h_ptr + offs, v)
+"""
+    r_co = lint_ascend_triton_source(real_cast_after_overflow)
+    i32_errs = [f for f in r_co.errors if f.rule_id == "ASCEND-INT32-LONGCTX"]
+    assert len(i32_errs) >= 2, r_co.format_text()
+
+
+def test_v093_redteam_adversarial_bypasses():
+    # P0-1a: `NUM_BLOCK` (`lightning_attn.py` pattern), `HEAD_BLOCK`, `BLOCK_SIZE`, `BLOCK_DIM` MUST fire `ASCEND-INT32-LONGCTX`
+    block_axis_overflows = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def lightning_num_block(kv_ptr, off_bh, NUM_BLOCK, d: tl.constexpr = 64, e: tl.constexpr = 64):
+    bh = tl.program_id(0)
+    kv_offset = bh * NUM_BLOCK * d * e
+    tl.store(kv_ptr + kv_offset + tl.arange(0, 64), tl.zeros((64,), dtype=tl.float32))
+
+@triton.jit
+def qwen4_head_block(out_ptr, DIM: tl.constexpr = 128, HEAD_BLOCK: tl.constexpr = 16):
+    token = tl.program_id(0)
+    hs = tl.arange(0, HEAD_BLOCK)
+    ds = tl.arange(0, DIM)
+    dest_base = token * HEAD_BLOCK
+    tl.store(out_ptr + (dest_base + hs)[:, None] * DIM + ds[None, :], tl.zeros((HEAD_BLOCK, DIM), dtype=tl.float16))
+
+@triton.jit
+def paged_block_size(k_ptr, k_head_num, BLOCK_SIZE: tl.constexpr = 16, D: tl.constexpr = 128):
+    block_idx = tl.program_id(0)
+    offset_k = block_idx * BLOCK_SIZE * k_head_num * D
+    tl.store(k_ptr + offset_k + tl.arange(0, D), tl.zeros((D,), dtype=tl.float16))
+
+@triton.jit
+def tail_block_dim(out_ptr, PADDED_HEADS: tl.constexpr = 16, BLOCK_DIM: tl.constexpr = 128):
+    token = tl.program_id(0)
+    off = (token * PADDED_HEADS) * BLOCK_DIM
+    tl.store(out_ptr + off + tl.arange(0, BLOCK_DIM), tl.zeros((BLOCK_DIM,), dtype=tl.float16))
+"""
+    r_blk = lint_ascend_triton_source(block_axis_overflows)
+    blk_hits = [f for f in r_blk.errors if f.rule_id == "ASCEND-INT32-LONGCTX"]
+    assert len(blk_hits) >= 4, r_blk.format_text()
+
+    # P0-2: `stride_slot` and `stride_l_cache` MUST NOT be shadowed by `stride_sl` / `stride_l_`
+    slot_stride_src = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def k_slot_stride(block_table, cache_ptr, out_ptr, stride_slot, stride_l_cache):
+    token = tl.program_id(0)
+    page_loc = tl.load(block_table + token)
+    offs = tl.arange(0, 128)
+    v1 = tl.load(cache_ptr + page_loc * stride_slot + offs)
+    v2 = tl.load(cache_ptr + token * stride_l_cache + offs)
+    tl.store(out_ptr + tl.cast(token, tl.int64) * 128 + offs, v1 + v2)
+"""
+    r_slot = lint_ascend_triton_source(slot_stride_src)
+    slot_hits = [f for f in r_slot.errors if f.rule_id == "ASCEND-INT32-LONGCTX"]
+    assert len(slot_hits) >= 2, r_slot.format_text()
+
+    # P1-1a: Variable reassignment before `tl.dot` MUST NOT silence earlier unrelated vector UB load!
+    # P1-1b: Post-dot vector epilogue (`acc = acc * scale` and `acc *= scale`) MUST invalidate Fixpipe L0C->GM exemption!
+    dot_bypasses = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def mix_reassign_bypass(x_ptr, a_ptr, b_ptr, out_ptr, N, K):
+    h = tl.arange(0, 2)
+    v = tl.arange(0, 128)
+    k = tl.arange(0, 128)
+    for i in range(N):
+        x = tl.load(x_ptr + h[:, None, None] * 16384 + v[None, :, None] * 128 + k[None, None, :])
+        s = tl.sum(x)
+        tl.store(out_ptr + tl.cast(i, tl.int64), s)
+    rm = tl.arange(0, 64)
+    rk = tl.arange(0, 64)
+    x = tl.load(a_ptr + rm[:, None] * K + rk[None, :])
+    b = tl.load(b_ptr + rk[:, None] * 64 + rm[None, :])
+    acc = tl.dot(x, b)
+    tl.store(out_ptr + rm[:, None] * 64 + rm[None, :], acc)
+
+@triton.jit
+def post_dot_epilogue_bypass(a_ptr, b_ptr, c_ptr, N, K, scale):
+    rm = tl.arange(0, 256)
+    rn = tl.arange(0, 256)
+    rk = tl.arange(0, 64)
+    acc = tl.zeros((256, 256), dtype=tl.float32)
+    for k in range(0, K, 64):
+        a = tl.load(a_ptr + rm[:, None] * K + (k + rk)[None, :])
+        b = tl.load(b_ptr + (k + rk)[:, None] * N + rn[None, :])
+        acc = tl.dot(a, b, acc)
+    acc = acc * scale
+    tl.store(c_ptr + rm[:, None] * N + rn[None, :], acc)
+
+@triton.jit
+def post_dot_augassign_bypass(a_ptr, b_ptr, c_ptr, N, K, scale):
+    rm = tl.arange(0, 256)
+    rn = tl.arange(0, 256)
+    rk = tl.arange(0, 64)
+    acc = tl.zeros((256, 256), dtype=tl.float32)
+    for k in range(0, K, 64):
+        a = tl.load(a_ptr + rm[:, None] * K + (k + rk)[None, :])
+        b = tl.load(b_ptr + (k + rk)[:, None] * N + rn[None, :])
+        acc += tl.dot(a, b)
+    acc *= scale
+    tl.store(c_ptr + rm[:, None] * N + rn[None, :], acc)
+"""
+    r_dot = lint_ascend_triton_source(dot_bypasses)
+    ub_errs = [f for f in r_dot.errors if f.rule_id == "ASCEND-UB-OVERFLOW"]
+    assert len(ub_errs) >= 3, r_dot.format_text()
+
+    # P1-2: `@triton.heuristics({"ROWS": ...})` skips ONLY `ROWS` default; unrelated `HEADS = 4` MUST still fire!
+    heur_partial = """
+import triton
+import triton.language as tl
+
+@triton.heuristics({"ROWS": lambda args: 32})
+@triton.jit
+def heur_sub32_other_default(out_ptr, N, ROWS: tl.constexpr = 1, HEADS: tl.constexpr = 4):
+    pid = tl.program_id(0).to(tl.int64)
+    hs = tl.arange(0, HEADS)
+    tl.store(out_ptr + pid * HEADS + hs, tl.zeros((HEADS,), dtype=tl.float16))
+"""
+    r_hp = lint_ascend_triton_source(heur_partial)
+    assert any(f.rule_id == "ASCEND-CROSS-CORE-WRITE" and "8 bytes" in f.message for f in r_hp.errors), r_hp.format_text()
+
+    # P2-1 + P2-2: Unassigned-ptr-name `tl.make_block_ptr` skips `offsets`, AND `ast.AnnAssign` Cube load is exempted!
+    clean_p2 = """
+import triton
+import triton.language as tl
+
+@triton.jit
+def clean_block_ptr_and_annassign(k_cache, b_cache, c_cache, M, N, K, HEADS: tl.constexpr = 16, DIM: tl.constexpr = 128):
+    batch = tl.program_id(0)
+    p_k = tl.make_block_ptr(k_cache, (M, N), (N, 1), (0, (batch * HEADS) * DIM), (16, 16), (1, 0))
+    tl.store(p_k, tl.zeros((16, 16), dtype=tl.float32))
+    rm = tl.arange(0, 256)
+    rn = tl.arange(0, 256)
+    rk = tl.arange(0, 64)
+    acc: tl.tensor = tl.zeros((256, 256), dtype=tl.float32)
+    for k in range(0, K, 64):
+        a: tl.tensor = tl.load(k_cache + rm[:, None] * K + (k + rk)[None, :])
+        b: tl.tensor = tl.load(b_cache + (k + rk)[:, None] * N + rn[None, :])
+        acc = tl.dot(a, b, acc)
+    tl.store(c_cache + rm[:, None] * N + rn[None, :], acc.to(tl.float16))
+"""
+    r_p2 = lint_ascend_triton_source(clean_p2, strict=True)
+    assert r_p2.ok and len(r_p2.findings) == 0, r_p2.format_text()
 
 
 if __name__ == "__main__":

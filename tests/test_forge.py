@@ -1,4 +1,4 @@
-"""Comprehensive multi-backend unit & live integration tests for KernelForge (`ascend-kernel-forge` v0.9.2).
+"""Comprehensive multi-backend unit & live integration tests for KernelForge (`ascend-kernel-forge` v0.9.3).
 
 Covers:
   - Multi-backend Plugin Registry (`ascend`, `nvidia`, `ml_training`) & CLI `akf plugins`

@@ -1,4 +1,4 @@
-"""Unit & CLI tests for `akf scan-repo` bulk repository scanner (`v0.9.2`).
+"""Unit & CLI tests for `akf scan-repo` bulk repository scanner (`v0.9.3`).
 
 Covers:
   - Recursive directory scanning + `--exclude` (comma-separated & repeatable) pruning

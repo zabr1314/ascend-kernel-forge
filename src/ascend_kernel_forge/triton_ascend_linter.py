@@ -1,4 +1,4 @@
-"""Static AST Pre-Flight Linter for Huawei Ascend 910C Triton Kernels (`v0.9.2`).
+"""Static AST Pre-Flight Linter for Huawei Ascend 910C Triton Kernels (`v0.9.3`).
 
 Catches 9 static patterns covering 8 live-silicon / LLM-verified failure & performance laws
 discovered on Huawei Ascend 910C (`Ascend910_9362`, CANN 9.0.0, Triton 3.2.0) & Ascend 910B
@@ -108,6 +108,7 @@ _SCFIF_YIELD_ERR_BYTES = 65_536  # >= 64 KiB single yield or >= 32 KiB inside ne
 _LONGCTX_POOL_STRIDE_TOKENS = (
     "cache_stride",
     "layer_stride",
+    "out_layer_stride",
     "kv_stride",
     "page_stride",
     "pool_stride",
@@ -115,15 +116,146 @@ _LONGCTX_POOL_STRIDE_TOKENS = (
     "slot_stride",
     "draft_stride",
     "state_stride",
-    "batch_stride",
-    "seq_stride",
-    "tok_stride",
-    "token_stride",
-    "stride_t",
-    "stride_b",
-    "stride_l",
-    "stride_s",
+    "stride_buf_",
+    "stride_cache",
+    "stride_kv",
+    "stride_page",
+    "stride_layer",
+    "stride_pool",
+    "stride_slot",
+    "stride_k_cache",
+    "stride_v_cache",
+    "stride_h_cache",
 )
+_SMALL_METADATA_STRIDE_EXACT = {
+    "stride_sl",
+    "stride_lse",
+}
+_SMALL_METADATA_STRIDE_PREFIXES = (
+    "stride_sl_",
+    "stride_state_indices",
+    "stride_block_table",
+    "stride_query_start",
+    "stride_seq_len",
+    "stride_lse_",
+    "stride_ti_",
+    "stride_sn_",
+    "stride_sel_",
+    "stride_l_",
+    "stride_b_head",
+    "stride_a_head",
+)
+_NON_TILE_STEP_AXIS_TOKENS = (
+    "head",
+    "dim",
+    "page",
+    "channel",
+    "hidden",
+    "vocab",
+    "expert",
+    "layer",
+    "batch",
+    "seq",
+    "stride",
+)
+_PURE_1D_TILE_STEP_EXACT = {
+    "block",
+    "tile",
+    "chunk",
+    "unroll",
+    "step",
+    "steps",
+    "per_core",
+    "quotient",
+    "tiles_per_core",
+    "tiles_per_worker",
+    "base_group",
+    "base_groups",
+    "block_size",
+    "tile_size",
+    "chunk_size",
+    "block_m",
+    "block_n",
+    "block_k",
+    "block_x",
+    "block_y",
+    "block_z",
+    "block_t",
+    "block_s",
+    "block_l",
+    "block_h",
+    "block_w",
+    "block_c",
+    "block_r",
+    "tile_m",
+    "tile_n",
+    "tile_k",
+    "tile_h",
+    "tile_w",
+    "tile_d",
+    "tile_t",
+    "tile_c",
+    "tile_s",
+    "tile_l",
+    "tile_r",
+    "tile_x",
+    "tile_y",
+    "bm",
+    "bn",
+    "bk",
+    "bt",
+    "bs",
+    "bc",
+    "bh",
+    "bw",
+    "s_h",
+    "s_d",
+    "s_w",
+    "r_h",
+    "r_d",
+    "r_w",
+    "rt",
+    "rh",
+    "rw",
+    "rd",
+    "ngram",
+    "kwp",
+}
+_PURE_1D_TILE_STEP_PREFIXES = (
+    "block_",
+    "tile_",
+    "chunk_",
+    "sub_block",
+    "sub_tile",
+    "tiles_per_",
+    "rows_per_",
+    "elems_per_",
+    "tasks_per_",
+    "items_per_",
+    "unroll",
+    "per_core",
+    "base_group",
+)
+_PURE_1D_TILE_STEP_SUFFIXES = (
+    "_block_size",
+    "_tile_size",
+    "_chunk_size",
+    "_per_core",
+    "_per_cta",
+    "_per_program",
+    "_per_pid",
+    "_unroll",
+    "_step",
+)
+_SMALL_UNROLL_FACTOR_TOKENS = (
+    "unroll",
+    "step",
+    "steps",
+    "sub_step",
+    "ngram",
+    "kwp",
+)
+_CHAINED_OUTER_MIN_CONST = 9  # ignore tiny constant multipliers <= 8 (e.g. `* 2`, `* 4`) in chained int32 offsets
 _ELEMENTWISE_TL_OPS = {
     "exp",
     "exp2",
@@ -651,6 +783,7 @@ class _KernelState:
     tainted_i32_offset_vars: dict[str, ast.BinOp] = field(default_factory=dict)
     ptr_aliases: dict[str, tuple[str, ast.AST]] = field(default_factory=dict)
     unmasked_vec_store_sites: dict[str, list[tuple[str, list[str]]]] = field(default_factory=dict)
+    cube_l0c_vars: set[str] = field(default_factory=set)
 
     def copy(self) -> _KernelState:
         return _KernelState(
@@ -672,6 +805,7 @@ class _KernelState:
             tainted_i32_offset_vars=dict(self.tainted_i32_offset_vars),
             ptr_aliases=dict(self.ptr_aliases),
             unmasked_vec_store_sites={k: [(s, list(t)) for s, t in v] for k, v in self.unmasked_vec_store_sites.items()},
+            cube_l0c_vars=set(self.cube_l0c_vars),
         )
 
     @classmethod
@@ -733,6 +867,7 @@ class _KernelState:
         merged.i32_narrowed_vars = (then_st.i32_narrowed_vars & else_st.i32_narrowed_vars) - set(
             merged.unnarrowed_vec_loads
         )
+        merged.cube_l0c_vars = then_st.cube_l0c_vars & else_st.cube_l0c_vars
 
         # Pointer aliases: keep aliases consistent or introduced on one branch
         merged.ptr_aliases = dict(then_st.ptr_aliases)
@@ -797,11 +932,15 @@ class _TritonKernelAnalyzer:
         self.param_configs: list[dict[str, int]] = [*self.autotune_configs, *self.call_configs]
         self.call_param_dtype_bytes = dict(call_param_dtype_bytes)
         self.untiled_pow2_args = untiled_pow2_args
+        self.heuristics_keys, self._has_opaque_heuristics = self._collect_heuristics_keys(fn)
         self.known_consts: dict[str, int] = dict(module_consts)
         self._init_param_consts()
         self.findings: list[TritonLintFinding] = []
         self._seen: set[tuple[str, int, str]] = set()
         self._kernel_has_bitpack_context = self._detect_bitpack_context()
+        self._cube_dot_call_ids, self._cube_dot_acc_init_ids, self._kernel_has_split_join = (
+            self._collect_cube_dot_and_split_context()
+        )
         self._is_explicit_strided_interleave, self._is_strided_core_kernel = self._detect_strided_core_kernel()
         self._loop_depth = 0
         self._ptr_param_names = self._collect_ptr_params()
@@ -978,15 +1117,49 @@ class _TritonKernelAnalyzer:
                 "(e.g., `safe_temp = tl.where(cond, temp, 1.0); logits = logits / safe_temp`) to eliminate the `scf.if` yield buffer.",
             )
 
+    @staticmethod
+    def _collect_heuristics_keys(fn: ast.FunctionDef) -> tuple[set[str], bool]:
+        """Return `(overridden_keys, has_opaque_heuristics)` from `@triton.heuristics(...)` decorators."""
+        keys: set[str] = set()
+        opaque = False
+        for dec in fn.decorator_list:
+            dec_name = _attr_name(dec.func if isinstance(dec, ast.Call) else dec)
+            if dec_name != "heuristics":
+                continue
+            if not isinstance(dec, ast.Call):
+                opaque = True
+                continue
+            val_arg: ast.AST | None = dec.args[0] if dec.args else None
+            if val_arg is None:
+                for kw in dec.keywords:
+                    if kw.arg == "values":
+                        val_arg = kw.value
+                        break
+            if isinstance(val_arg, ast.Dict):
+                dict_ok = True
+                for k in val_arg.keys:
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                        keys.add(k.value)
+                    else:
+                        dict_ok = False
+                if not dict_ok:
+                    opaque = True
+            else:
+                opaque = True
+        return keys, opaque
+
     def _init_param_consts(self) -> None:
-        args = self.fn.args.args
-        defaults = self.fn.args.defaults
-        pad = len(args) - len(defaults)
-        for idx, d in enumerate(defaults):
-            p_name = args[pad + idx].arg
-            c = _extract_const_int(d, self.known_consts)
-            if c is not None:
-                self.known_consts[p_name] = c
+        if not self._has_opaque_heuristics:
+            args = self.fn.args.args
+            defaults = self.fn.args.defaults
+            pad = len(args) - len(defaults)
+            for idx, d in enumerate(defaults):
+                p_name = args[pad + idx].arg
+                if p_name in self.heuristics_keys:
+                    continue
+                c = _extract_const_int(d, self.known_consts)
+                if c is not None:
+                    self.known_consts[p_name] = c
         # Populate `known_consts` with keys that have one unambiguous positive value across ALL explicit
         # launch sites (never from `@triton.autotune` search spaces, and never overwriting parameter defaults).
         if self.call_configs:
@@ -1022,6 +1195,133 @@ class _TritonKernelAnalyzer:
             if isinstance(node, ast.Name) and node.id in _PACK_CONST_NAMES:
                 return True
         return False
+
+    def _extract_cube_passthrough_ids(self, expr: ast.AST, defs: dict[str, set[int]]) -> set[int]:
+        """Return `id(call)` of `tl.load`/`zeros`/`full` reaching `expr` via pure views/casts (no vector math)."""
+        if isinstance(expr, ast.Name):
+            return set(defs.get(expr.id, ()))
+        if isinstance(expr, ast.Call):
+            op = _resolve_tl_call(expr, self.tl_aliases, self.direct_tl_funcs)
+            if op in ("load", "zeros", "full"):
+                return {id(expr)}
+            if op in ("reshape", "trans", "permute", "cast") and expr.args:
+                return self._extract_cube_passthrough_ids(expr.args[0], defs)
+        cast_info = self._is_to_cast(expr)
+        if cast_info is not None:
+            return self._extract_cube_passthrough_ids(cast_info[0], defs)
+        return set()
+
+    def _collect_cube_dot_and_split_context(self) -> tuple[set[int], set[int], bool]:
+        """Flow-sensitive reaching-definitions pass collecting `tl.load`/`zeros`/`full` calls feeding AIC `tl.dot`.
+
+        Returns `(cube_call_ids, cube_acc_init_ids, has_split_join)`.
+        Handles sequential variable reassignments, `if/else`, loops (2-pass fixpoint), and `ast.AnnAssign`
+        so an earlier unrelated vector `tl.load` sharing a variable name with a later Cube operand is never silenced.
+        """
+        cube_call_ids: set[int] = set()
+        cube_acc_init_ids: set[int] = set()
+        has_split_join = False
+
+        for node in ast.walk(self.fn):
+            if isinstance(node, ast.Call):
+                if _resolve_tl_call(node, self.tl_aliases, self.direct_tl_funcs) in ("split", "join"):
+                    has_split_join = True
+                    break
+
+        def _copy_defs(d: dict[str, set[int]]) -> dict[str, set[int]]:
+            return {k: set(v) for k, v in d.items()}
+
+        def _union_defs(a: dict[str, set[int]], b: dict[str, set[int]]) -> dict[str, set[int]]:
+            out = _copy_defs(a)
+            for k, v in b.items():
+                out.setdefault(k, set()).update(v)
+            return out
+
+        def _scan_expr_dots(expr: ast.AST, defs: dict[str, set[int]]) -> None:
+            for sub in ast.walk(expr):
+                if not isinstance(sub, ast.Call):
+                    continue
+                if _resolve_tl_call(sub, self.tl_aliases, self.direct_tl_funcs) != "dot":
+                    continue
+                for idx, a in enumerate(sub.args[:3]):
+                    ids = self._extract_cube_passthrough_ids(a, defs)
+                    cube_call_ids.update(ids)
+                    if idx == 2:
+                        cube_acc_init_ids.update(ids)
+                for kw in sub.keywords:
+                    if kw.arg in ("input", "other", "acc"):
+                        ids = self._extract_cube_passthrough_ids(kw.value, defs)
+                        cube_call_ids.update(ids)
+                        if kw.arg == "acc":
+                            cube_acc_init_ids.update(ids)
+
+        def _walk_defs(stmts: list[ast.stmt], defs: dict[str, set[int]]) -> dict[str, set[int]]:
+            for stmt in stmts:
+                if isinstance(stmt, ast.Assign):
+                    _scan_expr_dots(stmt.value, defs)
+                    src_ids = self._extract_cube_passthrough_ids(stmt.value, defs)
+                    for t in stmt.targets:
+                        if isinstance(t, ast.Name):
+                            if src_ids:
+                                defs[t.id] = set(src_ids)
+                            else:
+                                defs.pop(t.id, None)
+                elif isinstance(stmt, ast.AnnAssign):
+                    if stmt.value is not None:
+                        _scan_expr_dots(stmt.value, defs)
+                        src_ids = self._extract_cube_passthrough_ids(stmt.value, defs)
+                        if isinstance(stmt.target, ast.Name):
+                            if src_ids:
+                                defs[stmt.target.id] = set(src_ids)
+                            else:
+                                defs.pop(stmt.target.id, None)
+                elif isinstance(stmt, ast.AugAssign):
+                    _scan_expr_dots(stmt.value, defs)
+                    if isinstance(stmt.target, ast.Name):
+                        if (
+                            isinstance(stmt.op, ast.Add)
+                            and isinstance(stmt.value, ast.Call)
+                            and _resolve_tl_call(stmt.value, self.tl_aliases, self.direct_tl_funcs) == "dot"
+                        ):
+                            acc_ids = set(defs.get(stmt.target.id, ()))
+                            cube_call_ids.update(acc_ids)
+                            cube_acc_init_ids.update(acc_ids)
+                        defs.pop(stmt.target.id, None)
+                elif isinstance(stmt, ast.Expr):
+                    _scan_expr_dots(stmt.value, defs)
+                elif isinstance(stmt, ast.Return) and stmt.value is not None:
+                    _scan_expr_dots(stmt.value, defs)
+                elif isinstance(stmt, ast.If):
+                    _scan_expr_dots(stmt.test, defs)
+                    then_d = _walk_defs(stmt.body, _copy_defs(defs))
+                    else_d = _walk_defs(stmt.orelse, _copy_defs(defs))
+                    defs = _union_defs(then_d, else_d)
+                elif isinstance(stmt, (ast.For, ast.While)):
+                    _scan_expr_dots(stmt.iter if isinstance(stmt, ast.For) else stmt.test, defs)
+                    # 2-pass fixpoint captures loop-carried operands without leaking earlier overwritten defs
+                    d1 = _walk_defs(stmt.body, _copy_defs(defs))
+                    d1 = _walk_defs(stmt.orelse, d1)
+                    d_mid = _union_defs(defs, d1)
+                    d2 = _walk_defs(stmt.body, _copy_defs(d_mid))
+                    d2 = _walk_defs(stmt.orelse, d2)
+                    defs = _union_defs(d_mid, d2)
+                elif isinstance(stmt, ast.With):
+                    for item in stmt.items:
+                        _scan_expr_dots(item.context_expr, defs)
+                    defs = _walk_defs(stmt.body, defs)
+                elif isinstance(stmt, ast.Try):
+                    merged = _walk_defs(stmt.body, _copy_defs(defs))
+                    for h in stmt.handlers:
+                        merged = _union_defs(merged, _walk_defs(h.body, _copy_defs(defs)))
+                    if stmt.orelse:
+                        merged = _walk_defs(stmt.orelse, merged)
+                    if stmt.finalbody:
+                        merged = _walk_defs(stmt.finalbody, merged)
+                    defs = merged
+            return defs
+
+        _walk_defs(self.fn.body, {})
+        return cube_call_ids, cube_acc_init_ids, has_split_join
 
     def _detect_strided_core_kernel(self) -> tuple[bool, bool]:
         """Return `(is_explicit_strided_interleave, is_strided_core_kernel)`."""
@@ -1537,6 +1837,15 @@ class _TritonKernelAnalyzer:
     # ------------------------------------------------------------------
 
     def _check_ub_budget_on_call(self, call_node: ast.Call, op: str, st: _KernelState) -> None:
+        # Operands/accumulators feeding `tl.dot(...)` live on Ascend AIC Cube (512 KiB L1 / 256 KiB L0C),
+        # NOT 192 KiB AIV Vector UB. For `tl.store`, check live flow-sensitive `st.cube_l0c_vars` so a
+        # post-dot vector epilogue (`acc = acc * scale`) invalidates Fixpipe L0C->GM exemption.
+        if id(call_node) in self._cube_dot_call_ids:
+            return
+        if op == "store":
+            val_arg = _kw_or_pos(call_node, "value", 1)
+            if val_arg is not None and self._is_pure_cube_l0c_expr(val_arg, st):
+                return
         if op in ("zeros", "full"):
             dims, names = self._infer_expr_dims(call_node, st)
             groups, _is_auto = self._resolve_shape_config_groups(dims, names)
@@ -1636,7 +1945,17 @@ class _TritonKernelAnalyzer:
             return
 
         # Case B: Unbounded 3D broadcast tile inside a loop (exact `Ascend/sglang#1238` Qwen3.6 pattern!)
-        if len(dims) >= 3 and self._loop_depth > 0:
+        # Require >= 3 non-unit dimensions (exclude degenerate `(1, H, D)` tiles) and exclude standard
+        # RoPE `(H, D // 2, 2)` `tl.split`/`tl.join` even/odd pair reshapes.
+        non_unit_dims = sum(1 for d in dims if d is None or d > 1)
+        is_rope_pair_split = (
+            len(dims) == 3
+            and dims[-1] == 2
+            and self._kernel_has_split_join
+            and len(names) >= 2
+            and ("// 2" in names[-2] or "//2" in names[-2])
+        )
+        if non_unit_dims >= 3 and not is_rope_pair_split and self._loop_depth > 0:
             dim_desc = ", ".join(names)
             pow2_note = ""
             if any(nm in self.untiled_pow2_args for nm in names):
@@ -1652,9 +1971,54 @@ class _TritonKernelAnalyzer:
                 "(`<= 16 KiB` payload) or loop over the outer axis with bounded 2D `(BLOCK_V, BLOCK_K)` tiles.",
             )
 
+    def _is_pure_cube_l0c_expr(self, expr: ast.AST, st: _KernelState) -> bool:
+        """True if `expr` is directly an unmodified AIC L0C `tl.dot` accumulator (or pure Fixpipe cast)."""
+        if isinstance(expr, ast.Name):
+            return expr.id in st.cube_l0c_vars
+        if isinstance(expr, ast.Call):
+            op = _resolve_tl_call(expr, self.tl_aliases, self.direct_tl_funcs)
+            if op == "dot":
+                return True
+            if op == "cast" and expr.args:
+                return self._is_pure_cube_l0c_expr(expr.args[0], st)
+        cast_info = self._is_to_cast(expr)
+        if cast_info is not None:
+            return self._is_pure_cube_l0c_expr(cast_info[0], st)
+        return False
+
     # ------------------------------------------------------------------
     # Rule 7: ASCEND-INT32-LONGCTX (32K-1M Long-Context int32 Overflow)
     # ------------------------------------------------------------------
+
+    def _is_small_unroll_or_step_factor(self, node: ast.AST) -> bool:
+        """True only for tiny constants (`<= 8`) or explicit unroll/step tokens (NEVER `BLOCK_DIM`/`NUM_BLOCK`)."""
+        c = _extract_const_int(node, self.known_consts)
+        if c is not None:
+            return abs(c) < _CHAINED_OUTER_MIN_CONST
+        if isinstance(node, ast.Name):
+            low = node.id.lower()
+            return low in _SMALL_UNROLL_FACTOR_TOKENS or low.endswith(("_unroll", "_step"))
+        return False
+
+    def _is_pure_1d_tile_step_factor(self, node: ast.AST) -> bool:
+        """True if `node` is a 1D tile/partition/unroll step (`BLOCK`, `TILE_H`, `per_core`) rather than a tensor axis."""
+        c = _extract_const_int(node, self.known_consts)
+        if c is not None and abs(c) < _CHAINED_OUTER_MIN_CONST:
+            return True
+        names = [sub.id.lower() for sub in ast.walk(node) if isinstance(sub, ast.Name)]
+        if not names:
+            return False
+        for low in names:
+            if low.startswith(("num_", "n_")) or low.endswith(("_num", "_count", "_cnt")):
+                return False
+            if any(bad in low for bad in _NON_TILE_STEP_AXIS_TOKENS):
+                return False
+        return all(
+            low in _PURE_1D_TILE_STEP_EXACT
+            or low.startswith(_PURE_1D_TILE_STEP_PREFIXES)
+            or low.endswith(_PURE_1D_TILE_STEP_SUFFIXES)
+            for low in names
+        )
 
     def _is_i32_risky_index(self, node: ast.AST, st: _KernelState) -> tuple[bool, bool, bool, str]:
         """Return `(is_risky, is_explicit_or_table_idx, has_outer_prod, label)` for an operand of `*`."""
@@ -1691,21 +2055,37 @@ class _TritonKernelAnalyzer:
             if lr or rr:
                 return True, (le or re_), (lp or rp), (llbl if lr else rlbl)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
-            if not any(
-                isinstance(n, ast.Name) and any(tok in n.id.lower() for tok in ("tiles_per", "quotient", "base_group"))
-                for n in ast.walk(node)
-            ):
-                lr, le, _, _ = self._is_i32_risky_index(node.left, st)
-                rr, re_, _, _ = self._is_i32_risky_index(node.right, st)
-                if lr or rr:
-                    try:
-                        lbl = ast.unparse(node)
-                    except Exception:
-                        lbl = "<outer_prod>"
-                    return True, (le or re_), True, lbl
+            lr, le, lp, llbl = self._is_i32_risky_index(node.left, st)
+            rr, re_, rp, rlbl = self._is_i32_risky_index(node.right, st)
+            if lr or rr:
+                other = node.right if lr else node.left
+                is_exp = le or re_
+                already_outer = lp or rp
+                try:
+                    lbl = ast.unparse(node)
+                except Exception:
+                    lbl = llbl if lr else rlbl
+                if already_outer or is_exp:
+                    return True, is_exp, True, lbl
+                # A 1D tile coordinate (`pid * BLOCK`, `block_idx * BLOCK_SIZE`, `pid * per_core`) stays
+                # 1-axis (`has_outer_prod=False`) while PRESERVING `is_risky=True` so any subsequent
+                # multi-axis product (`* k_head_num * D`) or pool stride still fires!
+                if self._is_pure_1d_tile_step_factor(other):
+                    return True, False, False, lbl
+                return True, False, True, lbl
         if isinstance(node, ast.Subscript):
             return self._is_i32_risky_index(node.value, st)
         return False, False, False, ""
+
+    @staticmethod
+    def _is_small_metadata_stride_name(low: str) -> bool:
+        return low in _SMALL_METADATA_STRIDE_EXACT or any(low.startswith(p) for p in _SMALL_METADATA_STRIDE_PREFIXES)
+
+    @staticmethod
+    def _is_pool_stride_name(low: str) -> bool:
+        return any(tok in low for tok in _LONGCTX_POOL_STRIDE_TOKENS) or (
+            "stride" in low and any(k in low for k in ("cache", "pool", "slot", "kv_"))
+        )
 
     def _is_pool_or_any_stride(self, node: ast.AST) -> tuple[bool, bool, str]:
         """Return `(is_pool_or_large_stride, is_any_stride, label)` for the multiplier side of an offset `*`."""
@@ -1714,17 +2094,21 @@ class _TritonKernelAnalyzer:
             return True, True, str(c)
         if isinstance(node, ast.Name):
             low = node.id.lower()
-            if any(tok in low for tok in _LONGCTX_POOL_STRIDE_TOKENS):
+            if self._is_pool_stride_name(low):
                 return True, True, node.id
+            if self._is_small_metadata_stride_name(low):
+                return False, False, ""
             if "stride" in low:
                 return False, True, node.id
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
             low = node.value.id.lower()
-            if any(tok in low for tok in _LONGCTX_POOL_STRIDE_TOKENS):
+            if self._is_pool_stride_name(low):
                 try:
                     return True, True, ast.unparse(node)
                 except Exception:
                     return True, True, node.value.id
+            if self._is_small_metadata_stride_name(low):
+                return False, False, ""
             if "stride" in low:
                 try:
                     return False, True, ast.unparse(node)
@@ -1743,7 +2127,7 @@ class _TritonKernelAnalyzer:
                 continue
             is_pool_stride, is_any_stride, stride_lbl = self._is_pool_or_any_stride(stride_side)
 
-            # Case 1 (error): pool/cache/layer/batch/seq/large-const stride, OR explicit int32 table/cast * any stride
+            # Case 1 (error): pool/cache/layer/slot/large-const stride, OR explicit int32 table/cast * any non-metadata stride
             if is_pool_stride or (is_explicit_idx and is_any_stride):
                 return (
                     "error",
@@ -1756,8 +2140,7 @@ class _TritonKernelAnalyzer:
 
             # Case 2 (error): chained 2-axis int32 product like `(token * PADDED_HEADS + heads) * DIM`
             if has_outer_prod:
-                rhs_c = _extract_const_int(stride_side, self.known_consts)
-                if rhs_c is not None and abs(rhs_c) <= 1:
+                if self._is_small_unroll_or_step_factor(stride_side):
                     continue
                 try:
                     rhs_s = ast.unparse(stride_side)
@@ -1780,8 +2163,23 @@ class _TritonKernelAnalyzer:
             sev, msg, fix = hit
             self._emit("ASCEND-INT32-LONGCTX", sev, mul_node, msg, fix)
 
+    def _iter_pointer_expr_nodes(self, expr: ast.AST) -> list[ast.AST]:
+        """Yield AST nodes in pointer-address position, skipping non-`base` args of `tl.make_block_ptr`."""
+        nodes: list[ast.AST] = []
+        stack: list[ast.AST] = [expr]
+        while stack:
+            sub = stack.pop()
+            if isinstance(sub, ast.Call) and _resolve_tl_call(sub, self.tl_aliases, self.direct_tl_funcs) == "make_block_ptr":
+                base_arg = _kw_or_pos(sub, "base", 0)
+                if base_arg is not None:
+                    stack.append(base_arg)
+                continue
+            nodes.append(sub)
+            stack.extend(ast.iter_child_nodes(sub))
+        return nodes
+
     def _scan_pointer_expr_for_int32_overflow(self, ptr_expr: ast.AST, st: _KernelState) -> None:
-        for sub in ast.walk(ptr_expr):
+        for sub in self._iter_pointer_expr_nodes(ptr_expr):
             if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.Mult):
                 self._check_longctx_int32_mul(sub, st, in_pointer_context=True)
             elif isinstance(sub, ast.Name) and sub.id in st.tainted_i32_offset_vars:
@@ -1823,6 +2221,10 @@ class _TritonKernelAnalyzer:
         if groups:
             smallest_shape = min((max(g, key=math.prod) for g in groups), key=math.prod)
             elems = math.prod(smallest_shape)
+            # `elems == 1` (`tl.arange(0, 1)` scalar store idiom for reduced 1-element tensors) is not a
+            # multi-element sub-32B MTE3 vector burst.
+            if elems == 1:
+                return
             write_bytes = elems * elem_b
             if 0 < write_bytes < 32:
                 self._emit(
@@ -2059,7 +2461,7 @@ class _TritonKernelAnalyzer:
         return any(tok in low for tok in _INDEX_TABLE_PTR_TOKENS)
 
     def _find_tainted_i32_mul(self, expr: ast.AST, st: _KernelState) -> ast.BinOp | None:
-        for sub in ast.walk(expr):
+        for sub in self._iter_pointer_expr_nodes(expr):
             if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.Mult):
                 if self._classify_longctx_int32_mul(sub, st) is not None:
                     return sub
@@ -2118,20 +2520,22 @@ class _TritonKernelAnalyzer:
             cast_info is not None
             and (self._expr_has_vector(cast_info[0], st) or self._is_vector_load_call(cast_info[0], st))
         )
-        # Track chained outer int32 product like `dest_base = token * PADDED_HEADS`
-        is_outer_prod_i32 = (
-            isinstance(value, ast.BinOp)
-            and isinstance(value.op, ast.Mult)
-            and not is_explicit_i64
-            and (
-                self._is_i32_risky_index(value.left, st)[0]
-                or self._is_i32_risky_index(value.right, st)[0]
-            )
-            and not any(
-                isinstance(n, ast.Name) and any(tok in n.id.lower() for tok in ("tiles_per", "quotient", "base_group"))
-                for n in ast.walk(value)
-            )
+        is_cube_l0c_rhs = self._is_pure_cube_l0c_expr(value, st) or (
+            isinstance(value, ast.Call) and id(value) in self._cube_dot_acc_init_ids
         )
+        # Track chained outer int32 product like `dest_base = token * PADDED_HEADS` vs 1D tile-step
+        # coordinates like `ih0 = pid_h * TILE_H`, `first = pid * per_core` (which preserve `pid_i32_vars`).
+        is_1d_tile_coord_i32 = False
+        is_outer_prod_i32 = False
+        if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Mult) and not is_explicit_i64:
+            lr, le, lp, _ = self._is_i32_risky_index(value.left, st)
+            rr, re_, rp, _ = self._is_i32_risky_index(value.right, st)
+            if lr or rr:
+                other = value.right if lr else value.left
+                if (le or re_ or lp or rp) or not self._is_pure_1d_tile_step_factor(other):
+                    is_outer_prod_i32 = True
+                else:
+                    is_1d_tile_coord_i32 = True
 
         # Update local constexpr integer constants if value is a compile-time constant
         c_val = _extract_const_int(value, self.known_consts)
@@ -2156,6 +2560,10 @@ class _TritonKernelAnalyzer:
         st.i32_outer_prod_vars.discard(target_name)
         st.tainted_i32_offset_vars.pop(target_name, None)
         st.ptr_aliases.pop(target_name, None)
+        st.cube_l0c_vars.discard(target_name)
+
+        if is_cube_l0c_rhs:
+            st.cube_l0c_vars.add(target_name)
 
         if is_ptr_alias and alias_root is not None:
             st.ptr_aliases[target_name] = (alias_root, value)
@@ -2186,8 +2594,8 @@ class _TritonKernelAnalyzer:
                     st.arange_lens[target_name] = expr_dims[0]
                     st.arange_dim_names[target_name] = expr_dim_names[0]
 
-        # 3. Direct int32 pid / outer-product provenance
-        if is_direct_pid_i32 and not has_vec:
+        # 3. Direct int32 pid / 1D tile-step / outer-product provenance
+        if (is_direct_pid_i32 or is_1d_tile_coord_i32) and not has_vec:
             st.pid_i32_vars.add(target_name)
         if is_outer_prod_i32 and not has_vec:
             st.i32_outer_prod_vars.add(target_name)
@@ -2259,6 +2667,14 @@ class _TritonKernelAnalyzer:
                         st.i64_vec_vars.add(tname)
                     if self._find_unnarrowed_vec_load_in_ptr(stmt.value, st) is not None:
                         st.unnarrowed_vec_loads.setdefault(tname, getattr(stmt, "lineno", self.fn.lineno))
+                    if (
+                        isinstance(stmt.op, ast.Add)
+                        and isinstance(stmt.value, ast.Call)
+                        and _resolve_tl_call(stmt.value, self.tl_aliases, self.direct_tl_funcs) == "dot"
+                    ):
+                        st.cube_l0c_vars.add(tname)
+                    else:
+                        st.cube_l0c_vars.discard(tname)
             elif isinstance(stmt, ast.Expr):
                 self._inspect_expr_calls(stmt.value, st)
             elif isinstance(stmt, ast.Return):

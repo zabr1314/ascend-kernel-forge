@@ -1,4 +1,4 @@
-"""Bulk Repository Static Scanner (`akf scan-repo`) for Ascend Triton Codebases (`v0.9.2`).
+"""Bulk Repository Static Scanner (`akf scan-repo`) for Ascend Triton Codebases (`v0.9.3`).
 
 Recursively scans large LLM / operator repositories on CPU (zero NPU card-hours) with:
   - Fast `os.walk` directory pruning (`--exclude tests,benchmarks` + default VCS/venv/build ignores)
@@ -27,7 +27,7 @@ from typing import Any
 from .triton_ascend_linter import TritonLintFinding, lint_ascend_triton_source
 
 TOOL_NAME = "ascend-kernel-forge"
-TOOL_VERSION = "0.9.2"
+TOOL_VERSION = "0.9.3"
 TOOL_INFO_URI = "https://github.com/zabr1314/ascend-kernel-forge"
 
 DEFAULT_SKIP_DIRS: frozenset[str] = frozenset(
